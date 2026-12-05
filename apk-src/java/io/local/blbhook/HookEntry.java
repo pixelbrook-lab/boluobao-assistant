@@ -63,7 +63,7 @@ public final class HookEntry extends XposedModule {
     }
 
     private void noteLoaded(String stage) {
-        safeInfo("BLBHook loaded in com.sfacg (version=" + hostVersion() + ") via " + stage);
+        safeInfo("BLBHook loaded in com.sfacg (version=" + hostVersion(null) + ") via " + stage);
     }
 
     private void installAttachHook(String from) {
@@ -73,17 +73,18 @@ public final class HookEntry extends XposedModule {
         try {
             Method attach = Application.class.getDeclaredMethod("attach", Context.class);
             hook(attach).setId("blbhook-application-attach").intercept(chain -> {
+                Object result = chain.proceed();
                 try {
-                    Object arg0 = chain.getArg(0);
-                    if (arg0 instanceof Context
-                            && TARGET.equals(((Context) arg0).getPackageName())) {
+                    Object self = chain.getThisObject();
+                    if (self instanceof Context
+                            && TARGET.equals(((Context) self).getPackageName())) {
                         safeInfo("BLBHook saw Application.attach in com.sfacg (version="
-                                + hostVersion() + ")");
+                                + hostVersion((Context) self) + ")");
                     }
                 } catch (Throwable t) {
                     safeError("Application.attach observer failed", t);
                 }
-                return chain.proceed();
+                return result;
             });
             safeInfo("Hooked android.app.Application.attach from " + from);
         } catch (Throwable t) {
@@ -96,14 +97,18 @@ public final class HookEntry extends XposedModule {
         return TARGET.equals(process) || (process != null && process.startsWith(TARGET + ":"));
     }
 
-    private static String hostVersion() {
+    private static String hostVersion(Context preferred) {
+        Context app = preferred;
+        if (app == null) {
+            app = Prefs.getCurrentApplication();
+        }
+        if (app == null) {
+            return "unknown";
+        }
         try {
-            Context app = Prefs.getCurrentApplication();
-            if (app != null) {
-                PackageInfo pi = app.getPackageManager().getPackageInfo(TARGET, 0);
-                if (pi.versionName != null && !pi.versionName.isEmpty()) {
-                    return pi.versionName;
-                }
+            PackageInfo pi = app.getPackageManager().getPackageInfo(TARGET, 0);
+            if (pi.versionName != null && !pi.versionName.isEmpty()) {
+                return pi.versionName;
             }
         } catch (Throwable ignored) {
         }
