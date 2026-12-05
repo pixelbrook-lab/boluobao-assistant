@@ -7,6 +7,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -30,8 +31,8 @@ import java.util.WeakHashMap;
  */
 public final class ViewSweeper {
     private static final String TAG = "BLBHook";
-    private static final int MAX_DEPTH = 26;
-    private static final int MAX_NODES = 4200;
+    private static final int MAX_DEPTH = 32;
+    private static final int MAX_NODES = 16000;
     private static final long DEBOUNCE_MS = 32L;
 
     private static final String ACT_MAIN = "com.sf.ui.main.MainActivity";
@@ -62,6 +63,7 @@ public final class ViewSweeper {
     }
 
     private static final class SavedState {
+        final boolean visSaved;
         final int visibility;
         final boolean heightSaved;
         final int height;
@@ -69,9 +71,14 @@ public final class ViewSweeper {
         final int bottomMargin;
         final boolean bgSaved;
         final Drawable background;
+        final boolean alphaSaved;
+        final float alpha;
 
-        SavedState(int visibility, boolean heightSaved, int height,
-                   boolean marginSaved, int bottomMargin, boolean bgSaved, Drawable background) {
+        SavedState(boolean visSaved, int visibility, boolean heightSaved, int height,
+                   boolean marginSaved, int bottomMargin,
+                   boolean bgSaved, Drawable background,
+                   boolean alphaSaved, float alpha) {
+            this.visSaved = visSaved;
             this.visibility = visibility;
             this.heightSaved = heightSaved;
             this.height = height;
@@ -79,6 +86,8 @@ public final class ViewSweeper {
             this.bottomMargin = bottomMargin;
             this.bgSaved = bgSaved;
             this.background = background;
+            this.alphaSaved = alphaSaved;
+            this.alpha = alpha;
         }
     }
 
@@ -86,6 +95,7 @@ public final class ViewSweeper {
         final IdentityHashMap<View, Mode> hides = new IdentityHashMap<View, Mode>();
         final IdentityHashMap<View, Integer> bottomMargins = new IdentityHashMap<View, Integer>();
         final IdentityHashMap<View, SpacerOverride> headerSpacers = new IdentityHashMap<View, SpacerOverride>();
+        final IdentityHashMap<View, Integer> heightOverrides = new IdentityHashMap<View, Integer>();
 
         void hide(View v, Mode mode) {
             if (v == null) {
@@ -109,6 +119,12 @@ public final class ViewSweeper {
                 headerSpacers.put(v, new SpacerOverride(heightPx, night));
             }
         }
+
+        void matchHeight(View v, int heightPx) {
+            if (v != null && heightPx > 0) {
+                heightOverrides.put(v, Integer.valueOf(heightPx));
+            }
+        }
     }
 
     private static final ViewSweeper INSTANCE = new ViewSweeper();
@@ -118,6 +134,11 @@ public final class ViewSweeper {
     private final WeakHashMap<Activity, Set<View>> touchedByActivity = new WeakHashMap<Activity, Set<View>>();
     private final WeakHashMap<Activity, IdentityHashMap<View, Mode>> activeHides =
             new WeakHashMap<Activity, IdentityHashMap<View, Mode>>();
+    private final WeakHashMap<Activity, IdentityHashMap<View, SpacerOverride>> activeHeaderSpacers =
+            new WeakHashMap<Activity, IdentityHashMap<View, SpacerOverride>>();
+    private final WeakHashMap<Activity, IdentityHashMap<View, Integer>> activeHeightOverrides =
+            new WeakHashMap<Activity, IdentityHashMap<View, Integer>>();
+    private final WeakHashMap<View, Long> lastTabSwitchAt = new WeakHashMap<View, Long>();
     private final WeakHashMap<View, Boolean> attachedObservers = new WeakHashMap<View, Boolean>();
     private final WeakHashMap<Activity, Runnable> pendingDebounced = new WeakHashMap<Activity, Runnable>();
 
@@ -137,6 +158,7 @@ public final class ViewSweeper {
         if (!isSupportedActivity(activity.getClass().getName())) {
             return;
         }
+        PopupBlocker.ensureReaderGuideIds(activity);
         activeActivityRef = new WeakReference<Activity>(activity);
         ensureObservers(activity);
         sweep(activity);
@@ -220,10 +242,61 @@ public final class ViewSweeper {
                 Activity host = ref.get();
                 if (host != null && !host.isFinishing() && !host.isDestroyed()) {
                     enforceActiveHides(host);
+                    enforceActiveHeaderSpacers(host);
+                    enforceActiveHeightOverrides(host);
                 }
                 return true;
             }
         });
+    }
+
+    private void enforceActiveHeightOverrides(Activity activity) {
+        IdentityHashMap<View, Integer> heights = activeHeightOverrides.get(activity);
+        if (heights == null || heights.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<View, Integer> entry : heights.entrySet()) {
+            View v = entry.getKey();
+            Integer target = entry.getValue();
+            if (v == null || target == null) {
+                continue;
+            }
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            if (lp != null && lp.height != target.intValue()) {
+                lp.height = target.intValue();
+                v.setLayoutParams(lp);
+            }
+        }
+    }
+
+    private void enforceActiveHeaderSpacers(Activity activity) {
+        IdentityHashMap<View, SpacerOverride> spacers = activeHeaderSpacers.get(activity);
+        if (spacers == null || spacers.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<View, SpacerOverride> entry : spacers.entrySet()) {
+            View v = entry.getKey();
+            SpacerOverride spec = entry.getValue();
+            if (v == null || spec == null) {
+                continue;
+            }
+            if (v.getVisibility() != View.VISIBLE) {
+                v.setVisibility(View.VISIBLE);
+            }
+            if (v.getAlpha() != 1f) {
+                v.setAlpha(1f);
+            }
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            if (lp != null && lp.height != spec.heightPx) {
+                lp.height = spec.heightPx;
+                v.setLayoutParams(lp);
+            }
+            Drawable bg = v.getBackground();
+            if (!(bg instanceof HeaderBackdropDrawable)
+                    || ((HeaderBackdropDrawable) bg).night != spec.night) {
+                v.setBackground(new HeaderBackdropDrawable(spec.night));
+            }
+        }
     }
 
     private void enforceActiveHides(Activity activity) {
@@ -390,9 +463,21 @@ public final class ViewSweeper {
         View sticky = HostIds.find(shelfRoot, ctx, "stickyMarginView");
 
         if (hideEdit && hideWant && hideSign) {
-            if (cover != null && cover.getParent() instanceof View) {
-                plan.hide((View) cover.getParent(), Mode.GONE);
+            View promoRel = (cover != null && cover.getParent() instanceof View)
+                    ? (View) cover.getParent() : null;
+            if (promoRel != null) {
+                plan.hide(promoRel, Mode.COLLAPSE_HEIGHT);
+                View promoWrap = (promoRel.getParent() instanceof View)
+                        ? (View) promoRel.getParent() : null;
+                if (promoWrap != null
+                        && HostIds.find(promoWrap, ctx, "stickyMarginView") == null
+                        && HostIds.find(promoWrap, ctx, "pocket_scroll_layout") == null) {
+                    plan.hide(promoWrap, Mode.COLLAPSE_HEIGHT);
+                }
             }
+            hideIds(ctx, shelfRoot, plan, Mode.GONE,
+                    "top_recommend_cover", "tvPush", "push_edit_cmt", "push_editor_cmt_content",
+                    "push_novel_name", "push_novel_name2", "wantlookLayout", "sign_container");
             plan.hide(want, Mode.GONE);
             plan.hide(sign, Mode.GONE);
             plan.hide(sticky, Mode.COLLAPSE_HEIGHT);
@@ -425,17 +510,61 @@ public final class ViewSweeper {
     }
 
     private void planLibrary(final Context ctx, View libRoot, PurifyConfig cfg, final Plan plan) {
-        final boolean hideTabs = cfg.isEffective(PurifySpec.KEY_LIB_TABS);
+        final boolean hideTabsAll = cfg.isEffective(PurifySpec.KEY_LIB_TABS);
+        final boolean hideTabNovel = cfg.isEffective(PurifySpec.KEY_LIB_TAB_NOVEL);
+        final boolean hideTabComic = cfg.isEffective(PurifySpec.KEY_LIB_TAB_COMIC);
+        final boolean hideTabAudio = cfg.isEffective(PurifySpec.KEY_LIB_TAB_AUDIO);
+        final boolean hideTabShort = cfg.isEffective(PurifySpec.KEY_LIB_TAB_SHORT);
         final boolean hideDianya = cfg.isEffective(PurifySpec.KEY_LIB_DIANYA);
         final boolean hideSearch = cfg.isEffective(PurifySpec.KEY_LIB_SEARCH);
         final boolean hideHistory = cfg.isEffective(PurifySpec.KEY_LIB_HISTORY);
-        final boolean hideAllTop = hideTabs && hideDianya && hideSearch && hideHistory;
 
-        if (hideTabs && hideDianya) {
+        boolean effectiveHideTabs = hideTabsAll;
+        View tlTab = HostIds.find(libRoot, ctx, "tl_tab");
+        if (!hideTabsAll && tlTab instanceof ViewGroup
+                && (hideTabNovel || hideTabComic || hideTabAudio || hideTabShort)) {
+            ViewGroup tabGroup = (ViewGroup) tlTab;
+            if (tabGroup.getChildCount() > 0 && tabGroup.getChildAt(0) instanceof ViewGroup) {
+                ViewGroup strip = (ViewGroup) tabGroup.getChildAt(0);
+                int totalTabs = strip.getChildCount();
+                int hiddenTabs = 0;
+                boolean selectedWasHidden = false;
+                View firstVisibleTab = null;
+                for (int i = 0; i < totalTabs; i++) {
+                    View tabView = strip.getChildAt(i);
+                    if (tabView == null) {
+                        continue;
+                    }
+                    String label = extractFirstText(tabView);
+                    boolean shouldHide = ("轻小说".equals(label) && hideTabNovel)
+                            || ("漫画".equals(label) && hideTabComic)
+                            || ("有声".equals(label) && hideTabAudio)
+                            || ("短篇".equals(label) && hideTabShort);
+                    if (shouldHide) {
+                        plan.hide(tabView, Mode.GONE);
+                        hiddenTabs++;
+                        if (tabView.isSelected()) {
+                            selectedWasHidden = true;
+                        }
+                    } else if (firstVisibleTab == null) {
+                        firstVisibleTab = tabView;
+                    }
+                }
+                if (totalTabs > 0 && hiddenTabs >= totalTabs) {
+                    effectiveHideTabs = true;
+                } else if (selectedWasHidden && firstVisibleTab != null) {
+                    scheduleSafeTabSwitch(tlTab, firstVisibleTab);
+                }
+            }
+        }
+
+        final boolean hideAllTop = effectiveHideTabs && hideDianya && hideSearch && hideHistory;
+
+        if (effectiveHideTabs && hideDianya) {
             plan.hide(HostIds.find(libRoot, ctx, "rlt_top_layout_wrap"), Mode.GONE);
         } else {
-            if (hideTabs) {
-                plan.hide(HostIds.find(libRoot, ctx, "tl_tab"), Mode.GONE);
+            if (effectiveHideTabs) {
+                plan.hide(tlTab, Mode.GONE);
             }
             if (hideDianya) {
                 plan.hide(HostIds.find(libRoot, ctx, "dianya_enter"), Mode.GONE);
@@ -448,7 +577,8 @@ public final class ViewSweeper {
             plan.hide(HostIds.find(libRoot, ctx, "reader_history_icon"), Mode.GONE);
         }
         if (hideAllTop) {
-            hideIds(ctx, libRoot, plan, Mode.GONE, "rlt_title", "viewSpace", "rlt_space_layout1");
+            hideIds(ctx, libRoot, plan, Mode.GONE,
+                    "rlt_title", "viewSpace", "rlt_space_layout1", "diy_main_bg", "white_margin_layout");
         }
 
         if (cfg.isEffective(PurifySpec.KEY_LIB_TIPS_BUBBLE)) {
@@ -464,20 +594,35 @@ public final class ViewSweeper {
             plan.hide(HostIds.find(libRoot, ctx, "pop_container"), Mode.GONE);
         }
 
-        // Compute header height so hiding carousel preserves a clean branded backdrop for white header controls
-        View titleLayout = HostIds.find(libRoot, ctx, "title_layout");
-        final int measuredHeader = titleLayout != null ? titleLayout.getHeight() : 0;
-        final int densityPad = Math.round(ctx.getResources().getDisplayMetrics().density * 12f);
-        final int fallbackHeader = Math.round(ctx.getResources().getDisplayMetrics().density * 136f);
-        final int spacerHeight = (measuredHeader > 0 ? measuredHeader : fallbackHeader) + densityPad;
-        final boolean night = isNight(ctx);
+        final boolean hideCarousel = cfg.isEffective(PurifySpec.KEY_LIB_CAROUSEL);
+        if (hideCarousel && !hideAllTop) {
+            // Shared sf_fragment_library header fix:
+            // vp_content already uses android:layout_below="@id/rlt_space_layout", so making
+            // rlt_space_layout VISIBLE with exact header height and branded gradient keeps ALL 4+
+            // tabs (轻小说 / 漫画 / 有声 / 短篇) starting cleanly below title_layout with zero
+            // white-on-white bleed even while scrolled or switching tabs.
+            View rltSpace = HostIds.find(libRoot, ctx, "rlt_space_layout");
+            if (rltSpace != null) {
+                int headerHeight = computeLibraryHeaderHeight(ctx, libRoot);
+                boolean night = isNight(ctx);
+                plan.headerSpacer(rltSpace, headerHeight, night);
+                hideIds(ctx, libRoot, plan, Mode.GONE,
+                        "nomal_status_bar", "viewSpace", "diy_main_bg", "white_margin_layout");
+                // Leave rlt_space_layout1 unhidden so host's scroll-triggered white/dark backdrop
+                // fades in synchronously with scrolled black/coral tab & history text colors, and
+                // match its height to headerHeight so no coral strip peeks out below it on scroll.
+                View scrollBackdrop = HostIds.find(libRoot, ctx, "rlt_space_layout1");
+                if (scrollBackdrop != null) {
+                    plan.matchHeight(scrollBackdrop, headerHeight);
+                }
+            }
+        }
 
         final int idAdView = HostIds.id(ctx, "ad_view");
         final int idActImageList = HostIds.id(ctx, "actImageList");
         final int idSysTagsSec = HostIds.id(ctx, "systags_layout_section");
         final int idTipsCancel = HostIds.id(ctx, "tips_cancel");
         final int idContestsTitle = HostIds.id(ctx, "contests_title");
-        final boolean hideCarousel = cfg.isEffective(PurifySpec.KEY_LIB_CAROUSEL);
         final boolean hideAct = cfg.isEffective(PurifySpec.KEY_LIB_ACT_BANNER);
         final boolean hideTags = cfg.isEffective(PurifySpec.KEY_LIB_HOT_TAGS);
         final boolean hideTips = cfg.isEffective(PurifySpec.KEY_LIB_TIPS_BUBBLE);
@@ -488,14 +633,11 @@ public final class ViewSweeper {
             public void visit(View view) {
                 String layout = LayoutTracker.layoutOf(view);
                 if (layout != null) {
-                    if (hideCarousel && "sf_item_recommend_ad".equals(layout)) {
-                        if (hideAllTop) {
-                            plan.hide(view, Mode.COLLAPSE_HEIGHT);
-                        } else {
-                            View innerAd = HostIds.find(view, ctx, "ad_view");
-                            plan.hide(innerAd != null ? innerAd : view, Mode.GONE);
-                            plan.headerSpacer(view, spacerHeight, night);
-                        }
+                    if (hideCarousel && ("sf_item_recommend_ad".equals(layout)
+                            || "sf_item_album_index_ad".equals(layout)
+                            || "sf_item_short_novel_index_ad".equals(layout)
+                            || "sf_item_chatnovel_index_ad".equals(layout))) {
+                        plan.hide(view, Mode.COLLAPSE_HEIGHT);
                         return;
                     }
                     if (hideAct && ("sf_item_recommend_act_saimoe_tournament".equals(layout)
@@ -524,13 +666,7 @@ public final class ViewSweeper {
                 int vid = view.getId();
                 if (vid != View.NO_ID) {
                     if (hideCarousel && vid == idAdView) {
-                        View itemRoot = recyclerItemOrSelf(view);
-                        if (hideAllTop || itemRoot == view) {
-                            plan.hide(itemRoot, Mode.COLLAPSE_HEIGHT);
-                        } else {
-                            plan.hide(view, Mode.GONE);
-                            plan.headerSpacer(itemRoot, spacerHeight, night);
-                        }
+                        plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT);
                     } else if (hideAct && (vid == idActImageList || vid == idContestsTitle)) {
                         plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT);
                     } else if (hideTags && vid == idSysTagsSec) {
@@ -538,6 +674,99 @@ public final class ViewSweeper {
                     } else if (hideTips && vid == idTipsCancel) {
                         plan.hide(view, Mode.GONE);
                     }
+                }
+            }
+        });
+    }
+
+    private int computeLibraryHeaderHeight(Context ctx, View libRoot) {
+        float density = ctx.getResources().getDisplayMetrics().density;
+        int padPx = Math.round(density * 10f);
+        View statusBar = HostIds.find(libRoot, ctx, "action_mystatebar");
+        View rltTitle = HostIds.find(libRoot, ctx, "rlt_title");
+        View whiteMargin = HostIds.find(libRoot, ctx, "white_margin_layout");
+        View titleLayout = HostIds.find(libRoot, ctx, "title_layout");
+
+        int statusH = statusBar != null ? statusBar.getHeight() : 0;
+        int titleH = rltTitle != null ? rltTitle.getHeight() : 0;
+        if (titleH > 0 && whiteMargin != null && whiteMargin.getVisibility() == View.VISIBLE) {
+            int wmH = whiteMargin.getHeight();
+            if (wmH > 0 && titleH > wmH) {
+                titleH -= wmH;
+            }
+        }
+        if (statusH > 0 && titleH > 0) {
+            return statusH + titleH + padPx;
+        }
+        if (titleH > 0) {
+            return getStatusBarHeight(ctx) + titleH + padPx;
+        }
+        if (titleLayout != null && titleLayout.getHeight() > 0) {
+            int h = titleLayout.getHeight();
+            View quickNav = HostIds.find(titleLayout, ctx, "action_to_list_content");
+            if (quickNav != null && quickNav.getVisibility() == View.VISIBLE && h > quickNav.getHeight()) {
+                h -= quickNav.getHeight();
+            }
+            View ann = HostIds.find(titleLayout, ctx, "announcementView");
+            if (ann != null && ann.getVisibility() == View.VISIBLE && h > ann.getHeight()) {
+                h -= ann.getHeight();
+            }
+            return h + padPx;
+        }
+        return getStatusBarHeight(ctx) + Math.round(density * 102f) + padPx;
+    }
+
+    private static int getStatusBarHeight(Context ctx) {
+        try {
+            int resId = ctx.getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (resId != 0) {
+                int px = ctx.getResources().getDimensionPixelSize(resId);
+                if (px > 0) {
+                    return px;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return Math.round(ctx.getResources().getDisplayMetrics().density * 32f);
+    }
+
+    private static String extractFirstText(View root) {
+        if (root == null) {
+            return "";
+        }
+        if (root instanceof TextView) {
+            CharSequence cs = ((TextView) root).getText();
+            return cs != null ? cs.toString().trim() : "";
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                String text = extractFirstText(g.getChildAt(i));
+                if (!text.isEmpty()) {
+                    return text;
+                }
+            }
+        }
+        return "";
+    }
+
+    private void scheduleSafeTabSwitch(View tlTab, final View targetTab) {
+        long now = SystemClock.uptimeMillis();
+        Long last = lastTabSwitchAt.get(tlTab);
+        if (last != null && now - last.longValue() < 250L) {
+            return;
+        }
+        lastTabSwitchAt.put(tlTab, Long.valueOf(now));
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (targetTab.isAttachedToWindow()
+                            && targetTab.getVisibility() == View.VISIBLE
+                            && !targetTab.isSelected()) {
+                        targetTab.performClick();
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         });
@@ -744,7 +973,31 @@ public final class ViewSweeper {
         return found[0];
     }
 
-    private void planReaderActivity(Activity ctx, View decor, PurifyConfig cfg, Plan plan) {
+    private void planReaderActivity(Activity ctx, final View decor, PurifyConfig cfg, final Plan plan) {
+        if (cfg.isEffective(PurifySpec.KEY_READER_SHARE_GUIDE)) {
+            hideIds(ctx, decor, plan, Mode.GONE,
+                    "reader_mark_layout", "rltShareGuide", "rltLongClickGuide", "rltDaShangGuide");
+            final int idMaskFrame = HostIds.id(ctx, "reader_mask_frame");
+            final int idReaderContainer = HostIds.id(ctx, "reader_container");
+            final int idLayoutFrame = HostIds.id(ctx, "reader_layout_frame");
+            final int idSinglePager = HostIds.id(ctx, "single_pager");
+            final int idReaderRv = HostIds.id(ctx, "reader_recycler_view");
+            walkTree(decor, new NodeVisitor() {
+                @Override
+                public void visit(View view) {
+                    if ("blb_reader_fragment_menu_click_tips".equals(LayoutTracker.layoutOf(view))) {
+                        plan.hide(view, Mode.GONE);
+                        return;
+                    }
+                    if (PopupBlocker.isReaderGuideView(view)) {
+                        View container = findReaderGuideOverlayContainer(
+                                view, decor, idMaskFrame, idReaderContainer,
+                                idLayoutFrame, idSinglePager, idReaderRv);
+                        plan.hide(container != null ? container : view, Mode.GONE);
+                    }
+                }
+            });
+        }
         if (cfg.isEffective(PurifySpec.KEY_READER_FLOAT_OP)) {
             hideIds(ctx, decor, plan, Mode.GONE, "layoutFunction", "imgFunction", "imgBadge");
         }
@@ -781,6 +1034,53 @@ public final class ViewSweeper {
                     "pay_btn", "pay_btn2",
                     "cmt_btn", "cmt_btn2");
         }
+    }
+
+    private View findReaderGuideOverlayContainer(View guideView, View decor,
+                                                 int idMaskFrame, int idReaderContainer,
+                                                 int idLayoutFrame, int idSinglePager, int idReaderRv) {
+        View best = guideView;
+        View cur = guideView;
+        for (int i = 0; i < 10 && cur != null; i++) {
+            ViewParent p = cur.getParent();
+            if (!(p instanceof View)) {
+                break;
+            }
+            View parent = (View) p;
+            int pid = parent.getId();
+            if (parent == decor || pid == android.R.id.content
+                    || (idReaderContainer != 0 && pid == idReaderContainer)) {
+                break;
+            }
+            if (subtreeHasAnyId(parent, idLayoutFrame, idSinglePager, idReaderRv)) {
+                break;
+            }
+            if (idMaskFrame != 0 && pid == idMaskFrame) {
+                if (parent instanceof ViewGroup
+                        && (((ViewGroup) parent).getChildCount() <= 1 || parent.hasOnClickListeners())) {
+                    best = parent;
+                } else {
+                    best = cur;
+                }
+                break;
+            }
+            best = parent;
+            cur = parent;
+        }
+        return best;
+    }
+
+    private static boolean subtreeHasAnyId(View root, int id1, int id2, int id3) {
+        if (root == null) {
+            return false;
+        }
+        if (id1 != 0 && root.findViewById(id1) != null) {
+            return true;
+        }
+        if (id2 != 0 && root.findViewById(id2) != null) {
+            return true;
+        }
+        return id3 != 0 && root.findViewById(id3) != null;
     }
 
     private void planSearchActivity(Activity ctx, View decor, PurifyConfig cfg, final Plan plan) {
@@ -834,7 +1134,7 @@ public final class ViewSweeper {
                 continue;
             }
             nextTouched.add(v);
-            saveIfNeeded(v, mode == Mode.COLLAPSE_HEIGHT, false, false);
+            saveIfNeeded(v, true, mode == Mode.COLLAPSE_HEIGHT, false, false, false);
             int targetVis = (mode == Mode.INVISIBLE) ? View.INVISIBLE : View.GONE;
             if (v.getVisibility() != targetVis) {
                 v.setVisibility(targetVis);
@@ -856,21 +1156,42 @@ public final class ViewSweeper {
                 continue;
             }
             nextTouched.add(v);
-            saveIfNeeded(v, true, false, true);
+            saveIfNeeded(v, true, true, false, true, true);
             if (v.getVisibility() != View.VISIBLE) {
                 v.setVisibility(View.VISIBLE);
+            }
+            if (v.getAlpha() != 1f) {
+                v.setAlpha(1f);
             }
             ViewGroup.LayoutParams lp = v.getLayoutParams();
             if (lp != null && lp.height != spec.heightPx) {
                 lp.height = spec.heightPx;
                 v.setLayoutParams(lp);
             }
-            if (!(v.getBackground() instanceof HeaderBackdropDrawable)) {
+            Drawable bg = v.getBackground();
+            if (!(bg instanceof HeaderBackdropDrawable)
+                    || ((HeaderBackdropDrawable) bg).night != spec.night) {
                 v.setBackground(new HeaderBackdropDrawable(spec.night));
             }
         }
 
-        // 3. Apply margin overrides
+        // 3. Apply height-only overrides (e.g. align rlt_space_layout1 height without touching visibility/alpha)
+        for (Map.Entry<View, Integer> entry : plan.heightOverrides.entrySet()) {
+            View v = entry.getKey();
+            int targetHeight = entry.getValue().intValue();
+            if (v == null) {
+                continue;
+            }
+            nextTouched.add(v);
+            saveIfNeeded(v, false, true, false, false, false);
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            if (lp != null && lp.height != targetHeight) {
+                lp.height = targetHeight;
+                v.setLayoutParams(lp);
+            }
+        }
+
+        // 4. Apply margin overrides
         for (Map.Entry<View, Integer> entry : plan.bottomMargins.entrySet()) {
             View v = entry.getKey();
             int targetMargin = entry.getValue().intValue();
@@ -878,7 +1199,7 @@ public final class ViewSweeper {
                 continue;
             }
             nextTouched.add(v);
-            saveIfNeeded(v, false, true, false);
+            saveIfNeeded(v, false, false, true, false, false);
             ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) v.getLayoutParams();
             if (mlp.bottomMargin != targetMargin) {
                 mlp.bottomMargin = targetMargin;
@@ -886,7 +1207,7 @@ public final class ViewSweeper {
             }
         }
 
-        // 4. Restore any views previously mutated by us that are no longer in the plan
+        // 5. Restore any views previously mutated by us that are no longer in the plan
         if (previous != null) {
             for (View v : previous) {
                 if (v == null) {
@@ -894,24 +1215,29 @@ public final class ViewSweeper {
                 }
                 boolean stillHidden = plan.hides.containsKey(v);
                 boolean stillSpacer = plan.headerSpacers.containsKey(v);
+                boolean stillHeight = plan.heightOverrides.containsKey(v);
                 boolean stillMargin = plan.bottomMargins.containsKey(v);
-                if (!stillHidden && !stillSpacer && !stillMargin) {
+                if (!stillHidden && !stillSpacer && !stillHeight && !stillMargin) {
                     restore(v);
                 } else {
                     SavedState st = savedStates.get(v);
                     if (st != null) {
-                        if (!stillHidden && !stillSpacer) {
+                        if (!stillHidden && !stillSpacer && st.visSaved) {
                             v.setVisibility(st.visibility);
-                            if (st.heightSaved && v.getLayoutParams() != null) {
-                                ViewGroup.LayoutParams lp = v.getLayoutParams();
-                                if (lp.height != st.height) {
-                                    lp.height = st.height;
-                                    v.setLayoutParams(lp);
-                                }
+                        }
+                        if (!stillHidden && !stillSpacer && !stillHeight
+                                && st.heightSaved && v.getLayoutParams() != null) {
+                            ViewGroup.LayoutParams lp = v.getLayoutParams();
+                            if (lp.height != st.height) {
+                                lp.height = st.height;
+                                v.setLayoutParams(lp);
                             }
                         }
                         if (!stillSpacer && st.bgSaved) {
                             v.setBackground(st.background);
+                        }
+                        if (!stillSpacer && st.alphaSaved && v.getAlpha() != st.alpha) {
+                            v.setAlpha(st.alpha);
                         }
                         if (!stillMargin && st.marginSaved
                                 && v.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
@@ -928,24 +1254,34 @@ public final class ViewSweeper {
 
         touchedByActivity.put(activity, nextTouched);
         activeHides.put(activity, plan.hides);
+        activeHeaderSpacers.put(activity, plan.headerSpacers);
+        activeHeightOverrides.put(activity, plan.heightOverrides);
     }
 
-    private void saveIfNeeded(View v, boolean needHeight, boolean needMargin, boolean needBg) {
+    private void saveIfNeeded(View v, boolean needVis, boolean needHeight, boolean needMargin,
+                              boolean needBg, boolean needAlpha) {
         SavedState existing = savedStates.get(v);
         if (existing == null) {
             ViewGroup.LayoutParams lp = v.getLayoutParams();
+            int vis = needVis ? v.getVisibility() : View.VISIBLE;
             boolean hSaved = needHeight && lp != null;
             int h = hSaved ? lp.height : 0;
             boolean mSaved = needMargin && lp instanceof ViewGroup.MarginLayoutParams;
             int m = mSaved ? ((ViewGroup.MarginLayoutParams) lp).bottomMargin : 0;
             Drawable bg = needBg ? v.getBackground() : null;
-            savedStates.put(v, new SavedState(v.getVisibility(), hSaved, h, mSaved, m, needBg, bg));
+            float alpha = needAlpha ? v.getAlpha() : 1f;
+            savedStates.put(v, new SavedState(
+                    needVis, vis, hSaved, h, mSaved, m, needBg, bg, needAlpha, alpha));
             return;
         }
-        if ((needHeight && !existing.heightSaved)
+        if ((needVis && !existing.visSaved)
+                || (needHeight && !existing.heightSaved)
                 || (needMargin && !existing.marginSaved)
-                || (needBg && !existing.bgSaved)) {
+                || (needBg && !existing.bgSaved)
+                || (needAlpha && !existing.alphaSaved)) {
             ViewGroup.LayoutParams lp = v.getLayoutParams();
+            boolean vSaved = existing.visSaved || needVis;
+            int vis = existing.visSaved ? existing.visibility : (needVis ? v.getVisibility() : View.VISIBLE);
             boolean hSaved = existing.heightSaved || (needHeight && lp != null);
             int h = existing.heightSaved ? existing.height : (hSaved ? lp.height : 0);
             boolean mSaved = existing.marginSaved || (needMargin && lp instanceof ViewGroup.MarginLayoutParams);
@@ -953,7 +1289,10 @@ public final class ViewSweeper {
                     : (mSaved ? ((ViewGroup.MarginLayoutParams) lp).bottomMargin : 0);
             boolean bgSaved = existing.bgSaved || needBg;
             Drawable bg = existing.bgSaved ? existing.background : (needBg ? v.getBackground() : null);
-            savedStates.put(v, new SavedState(existing.visibility, hSaved, h, mSaved, m, bgSaved, bg));
+            boolean aSaved = existing.alphaSaved || needAlpha;
+            float alpha = existing.alphaSaved ? existing.alpha : (needAlpha ? v.getAlpha() : 1f);
+            savedStates.put(v, new SavedState(
+                    vSaved, vis, hSaved, h, mSaved, m, bgSaved, bg, aSaved, alpha));
         }
     }
 
@@ -962,11 +1301,14 @@ public final class ViewSweeper {
         if (st == null) {
             return;
         }
-        if (v.getVisibility() != st.visibility) {
+        if (st.visSaved && v.getVisibility() != st.visibility) {
             v.setVisibility(st.visibility);
         }
         if (st.bgSaved) {
             v.setBackground(st.background);
+        }
+        if (st.alphaSaved && v.getAlpha() != st.alpha) {
+            v.setAlpha(st.alpha);
         }
         ViewGroup.LayoutParams lp = v.getLayoutParams();
         boolean lpChanged = false;
@@ -992,10 +1334,13 @@ public final class ViewSweeper {
     }
 
     private static final class HeaderBackdropDrawable extends GradientDrawable {
+        final boolean night;
+
         HeaderBackdropDrawable(boolean night) {
             super(Orientation.TOP_BOTTOM, night
                     ? new int[] {0xFF262626, 0xFF181818}
                     : new int[] {0xFFFF684A, 0xFFFF403A});
+            this.night = night;
         }
     }
 
@@ -1028,6 +1373,29 @@ public final class ViewSweeper {
     }
 
     private View findSubtreeByLayoutOrId(View root, Context ctx, final String layoutName, String anchorId) {
+        // Resolve directly via host anchor ID first so large ViewPager subtrees can never starve sibling fragments.
+        View anchor = HostIds.find(root, ctx, anchorId);
+        if (anchor != null) {
+            int flContentId = HostIds.id(ctx, "flContentContainer");
+            View cur = anchor;
+            for (int i = 0; i < 8 && cur != null; i++) {
+                if (layoutName != null && layoutName.equals(LayoutTracker.layoutOf(cur))) {
+                    return cur;
+                }
+                ViewParent p = cur.getParent();
+                if (!(p instanceof View)) {
+                    break;
+                }
+                View parent = (View) p;
+                String cls = parent.getClass().getName();
+                if ((flContentId != 0 && parent.getId() == flContentId)
+                        || cls.contains("ViewPager")) {
+                    return cur;
+                }
+                cur = parent;
+            }
+            return cur;
+        }
         final View[] found = new View[] {null};
         walkTree(root, new NodeVisitor() {
             @Override
@@ -1037,26 +1405,7 @@ public final class ViewSweeper {
                 }
             }
         });
-        if (found[0] != null) {
-            return found[0];
-        }
-        View anchor = HostIds.find(root, ctx, anchorId);
-        if (anchor == null) {
-            return null;
-        }
-        View cur = anchor;
-        for (int i = 0; i < 6 && cur.getParent() instanceof View; i++) {
-            View parent = (View) cur.getParent();
-            String cls = parent.getClass().getName();
-            if (cls.contains("ViewPager") || cls.endsWith("FrameLayout")) {
-                int pid = parent.getId();
-                if (pid == HostIds.id(ctx, "flContentContainer") || cls.contains("ViewPager")) {
-                    return cur;
-                }
-            }
-            cur = parent;
-        }
-        return cur;
+        return found[0];
     }
 
     private boolean subtreeContainsAnyText(View root, final String... needles) {

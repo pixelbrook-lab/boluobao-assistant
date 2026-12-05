@@ -45,16 +45,24 @@ public final class HostTransport implements SfTransport {
         boolean previous = HostHooks.enterInternal();
         try {
             HostHooks.SignedSnapshot snapshot = awaitSnapshot();
-            if (snapshot == null) {
-                throw new IOException("No fresh signed host request available");
-            }
+            Object clientToUse;
             Object builder = accessors.builderConstructor.newInstance();
             accessors.url.invoke(builder, SfClient.API_HOST + pathAndQuery);
-            for (String name : LIFTED_HEADERS) {
-                Object value = accessors.requestHeader.invoke(snapshot.request(), name);
-                if (value != null && !String.valueOf(value).isEmpty()) {
-                    accessors.header.invoke(builder, name, value);
+            if (snapshot != null) {
+                clientToUse = snapshot.client();
+                for (String name : LIFTED_HEADERS) {
+                    Object value = accessors.requestHeader.invoke(snapshot.request(), name);
+                    if (value != null && !String.valueOf(value).isEmpty()) {
+                        accessors.header.invoke(builder, name, value);
+                    }
                 }
+            } else {
+                clientToUse = HostHooks.directApiClient();
+                if (clientToUse == null) {
+                    throw new IOException("No fresh signed host request or API client available");
+                }
+                accessors.header.invoke(builder, "Accept-Charset", "UTF-8");
+                accessors.header.invoke(builder, "Accept", "application/vnd.sfacg.api+json;version=1");
             }
             if (jsonBody != null) {
                 Object body = createRequestBody(jsonBody);
@@ -64,14 +72,15 @@ public final class HostTransport implements SfTransport {
                 accessors.method.invoke(builder, method, null);
             }
             Object request = accessors.build.invoke(builder);
-            Object call = accessors.newCall.invoke(snapshot.client(), request);
+            Object call = accessors.newCall.invoke(clientToUse, request);
             Object response = null;
             try {
                 response = accessors.execute.invoke(call);
                 int code = (Integer) accessors.code.invoke(response);
                 Object responseBody = accessors.body.invoke(response);
                 String text = responseBody == null ? "" : String.valueOf(accessors.string.invoke(responseBody));
-                debug("host transport method=" + method + " path=" + pathAndQuery + " http=" + code);
+                debug("host transport (" + (snapshot != null ? "snapshot" : "direct")
+                        + ") method=" + method + " path=" + pathAndQuery + " http=" + code);
                 debug("response path=" + pathAndQuery + " json=" + Mask.json(text));
                 return SfClient.Response.create(code, text,
                         Collections.<String, java.util.List<String>>emptyMap(), null);
@@ -97,12 +106,33 @@ public final class HostTransport implements SfTransport {
     }
 
     private HostHooks.SignedSnapshot awaitSnapshot() throws InterruptedException {
-        long deadline = System.currentTimeMillis() + 12_000L;
-        HostHooks.SignedSnapshot snapshot;
-        while ((snapshot = HostHooks.currentSnapshot()) == null && System.currentTimeMillis() < deadline) {
-            Thread.sleep(200L);
+        HostHooks.SignedSnapshot snapshot = HostHooks.currentSnapshot();
+        if (snapshot != null) {
+            return snapshot;
         }
-        return snapshot == null ? HostHooks.currentSnapshot() : snapshot;
+        // If we already captured a verified host API OkHttpClient (signing interceptor + persistent
+        // CookieJar), return immediately so background wakes (especially cached processes with stale
+        // snapshots) do not burn 2.5s per request waiting for foreground traffic.
+        if (HostHooks.verifiedApiClient() != null) {
+            return null;
+        }
+        long start = System.currentTimeMillis();
+        long deadline = start + 8_000L;
+        long unverifiedFallbackAfter = start + 2_500L;
+        while (System.currentTimeMillis() < deadline) {
+            snapshot = HostHooks.currentSnapshot();
+            if (snapshot != null) {
+                return snapshot;
+            }
+            if (HostHooks.verifiedApiClient() != null) {
+                return null;
+            }
+            if (HostHooks.directApiClient() != null && System.currentTimeMillis() >= unverifiedFallbackAfter) {
+                return null;
+            }
+            Thread.sleep(150L);
+        }
+        return HostHooks.currentSnapshot();
     }
 
     private Object createRequestBody(String json) throws ReflectiveOperationException {

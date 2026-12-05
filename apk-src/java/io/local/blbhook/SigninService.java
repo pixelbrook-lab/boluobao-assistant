@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.local.blbhook.purify.PurifyConfig;
 import io.local.blbhook.purify.ViewSweeper;
+import io.local.blbhook.sfacg.BgScheduleMath;
 import io.local.blbhook.sfacg.HostTransport;
 import io.local.blbhook.sfacg.SfClient;
 import io.local.blbhook.sfacg.SigninEngine;
@@ -22,6 +23,10 @@ import io.local.blbhook.ui.StatusSnapshot;
 import io.local.blbhook.ui.Toasts;
 
 public final class SigninService implements Bridge {
+    public interface BgCallback {
+        void onFinished(boolean shouldRetry, String notifyTitle, String notifyText);
+    }
+
     private static final String TAG = "BLBHook";
     private static final boolean DEBUG_DEFAULT = false;
     private static final SigninService INSTANCE = new SigninService();
@@ -50,7 +55,12 @@ public final class SigninService implements Bridge {
     }
 
     public void initialize(Application app) {
-        if (app == null || engine != null) {
+        if (app == null) {
+            return;
+        }
+        Prefs.init(app);
+        application = app;
+        if (engine != null) {
             return;
         }
         synchronized (this) {
@@ -60,7 +70,6 @@ public final class SigninService implements Bridge {
             try {
                 HostTransport transport = new HostTransport(app.getClassLoader(), new EngineLogger());
                 engine = new SigninEngine(transport);
-                application = app;
                 info("Sign-in engine ready");
             } catch (Throwable error) {
                 Log.e(TAG, "Sign-in engine initialization failed", error);
@@ -76,7 +85,7 @@ public final class SigninService implements Bridge {
         initialize(app);
         if (!Prefs.getBoolean(Prefs.HINT_SHOWN, false)) {
             Prefs.putBoolean(Prefs.HINT_SHOWN, true);
-            toast("BLBHook 已启用：长按底栏「我的」可打开设置");
+            toast("菠萝包助手已启用：长按底栏「我的」可打开设置");
         }
         if (!hasFocus || !canAttemptAutomatically()) {
             return;
@@ -108,6 +117,7 @@ public final class SigninService implements Bridge {
     @Override
     public void setAutoSigninEnabled(boolean value) {
         Prefs.putBoolean(Prefs.AUTO_SIGNIN, value);
+        BgSigninWorker.syncSchedule(application);
     }
 
     @Override
@@ -118,6 +128,48 @@ public final class SigninService implements Bridge {
     @Override
     public void setClaimRewardsEnabled(boolean value) {
         Prefs.putBoolean(Prefs.CLAIM_REWARDS, value);
+    }
+
+    @Override
+    public boolean isBgSigninEnabled() {
+        return Prefs.getBoolean(Prefs.BG_SIGNIN, true);
+    }
+
+    @Override
+    public void setBgSigninEnabled(boolean value) {
+        Prefs.putBoolean(Prefs.BG_SIGNIN, value);
+        BgSigninWorker.syncSchedule(application);
+    }
+
+    @Override
+    public int getBgSigninMinutes() {
+        return BgScheduleMath.sanitizeMinutes(
+                Prefs.getInt(Prefs.BG_SIGNIN_MINUTES, BgScheduleMath.DEFAULT_MINUTES));
+    }
+
+    @Override
+    public void setBgSigninMinutes(int minutesFromMidnight) {
+        Prefs.putInt(Prefs.BG_SIGNIN_MINUTES, BgScheduleMath.sanitizeMinutes(minutesFromMidnight));
+        BgSigninWorker.syncSchedule(application);
+    }
+
+    @Override
+    public String getNextBgScheduleSummary() {
+        if (!isAutoSigninEnabled() || !isBgSigninEnabled()) {
+            return "已暂停后台定时签到";
+        }
+        return "下次计划：" + BgScheduleMath.describeNextTrigger(
+                System.currentTimeMillis(), getBgSigninMinutes(), BgSigninWorker.isDoneToday());
+    }
+
+    @Override
+    public boolean isBgNotifyEnabled() {
+        return Prefs.getBoolean(Prefs.BG_NOTIFY, true);
+    }
+
+    @Override
+    public void setBgNotifyEnabled(boolean value) {
+        Prefs.putBoolean(Prefs.BG_NOTIFY, value);
     }
 
     @Override
@@ -178,7 +230,12 @@ public final class SigninService implements Bridge {
             @Override
             public void run() {
                 try {
-                    recordStatus(engine.fetchStatus());
+                    SigninEngine.SignStatus status = engine.fetchStatus();
+                    recordStatus(status);
+                    if (status.signedTodayKnown() && status.signedToday()) {
+                        BgSigninWorker.resetRetryCount();
+                        BgSigninWorker.syncSchedule(application);
+                    }
                 } catch (SigninEngine.SigninException error) {
                     SigninEngine.Outcome outcome = outcomeFor(error);
                     recordResult(outcome, safeMessage(error.getMessage()));
@@ -210,6 +267,59 @@ public final class SigninService implements Bridge {
         });
     }
 
+    @Override
+    public void testBgSignin(final Runnable onDone) {
+        if (engine == null || busy.get()) {
+            finishCallback(onDone);
+            return;
+        }
+        final Application app = application;
+        info("Background sign-in triggered (manual test, forceStatus=true)");
+        runBackgroundSignin(app, true, new BgCallback() {
+            @Override
+            public void onFinished(boolean shouldRetry, String notifyTitle, String notifyText) {
+                if (notifyTitle != null && notifyText != null) {
+                    BgSigninWorker.postNotification(app, notifyTitle, notifyText);
+                }
+                if (shouldRetry) {
+                    BgSigninWorker.scheduleRetry(app);
+                } else {
+                    BgSigninWorker.syncSchedule(app);
+                }
+                toast(bgTestSummaryMessage());
+                if (onDone != null) {
+                    onDone.run();
+                }
+            }
+        });
+    }
+
+    private String bgTestSummaryMessage() {
+        StatusSnapshot snap = snapshot();
+        String outcome = snap.lastOutcome == null ? "" : snap.lastOutcome;
+        if ("SUCCESS".equals(outcome)) {
+            return snap.continueDays > 0
+                    ? "后台签到测试完成：签到成功（连续 " + snap.continueDays + " 天）"
+                    : "后台签到测试完成：签到成功";
+        }
+        if ("ALREADY_SIGNED".equals(outcome)) {
+            return snap.continueDays > 0
+                    ? "后台签到测试完成：今日已签到（连续 " + snap.continueDays + " 天）"
+                    : "后台签到测试完成：今日已签到";
+        }
+        if ("SESSION_INVALID".equals(outcome)) {
+            return "后台签到测试：登录已失效，请重新登录";
+        }
+        if ("MAINTENANCE".equals(outcome)) {
+            return "后台签到测试：维护时段（0–1 点）";
+        }
+        if ("NETWORK_ERROR".equals(outcome)) {
+            return "后台签到测试失败：网络请求失败";
+        }
+        return "后台签到测试完成：" + (snap.lastMessage != null && !snap.lastMessage.isEmpty()
+                ? snap.lastMessage : "状态已刷新");
+    }
+
     private void runManualSignin(Runnable onDone) {
         try {
             SigninEngine.SignResult result = engine.signin();
@@ -220,6 +330,7 @@ public final class SigninService implements Bridge {
             }
             if (result.outcome() == SigninEngine.Outcome.SUCCESS
                     || result.outcome() == SigninEngine.Outcome.ALREADY_SIGNED) {
+                BgSigninWorker.resetRetryCount();
                 Long days = null;
                 try {
                     SigninEngine.SignStatus status = engine.fetchStatus();
@@ -230,6 +341,7 @@ public final class SigninService implements Bridge {
                             + error.getClass().getSimpleName());
                 }
                 claimEligibleRewards(days);
+                BgSigninWorker.syncSchedule(application);
             }
             toast(manualMessage(result));
             info("Manual sign-in: " + result.outcome() + " http=" + result.httpCode()
@@ -248,6 +360,142 @@ public final class SigninService implements Bridge {
             busy.set(false);
             finishCallback(onDone);
         }
+    }
+
+    public void runBackgroundSignin(Application app, final boolean forceStatus, final BgCallback callback) {
+        initialize(app);
+        if (engine == null) {
+            finishBg(callback, true, null, null);
+            return;
+        }
+        if (!forceStatus) {
+            if (!isAutoSigninEnabled() || !isBgSigninEnabled()) {
+                info("Background sign-in skipped (disabled)");
+                finishBg(callback, false, null, null);
+                return;
+            }
+            if (SigninEngine.isInMaintenanceWindow()) {
+                info("Background sign-in skipped (maintenance window)");
+                finishBg(callback, true, null, null);
+                return;
+            }
+            if (BgSigninWorker.isDoneToday()) {
+                info("Background sign-in skipped (already done today)");
+                finishBg(callback, false, null, null);
+                return;
+            }
+        }
+        if (!busy.compareAndSet(false, true)) {
+            info("Background sign-in skipped (busy)");
+            finishBg(callback, false, null, null);
+            return;
+        }
+        worker.execute(new Runnable() {
+            @Override
+            public void run() {
+                String today = SigninEngine.todayUtc8();
+                boolean shouldRetry = false;
+                boolean attemptedSignin = false;
+                String notifyTitle = null;
+                String notifyText = null;
+                try {
+                    SigninEngine.SignStatus status = engine.fetchStatus();
+                    recordStatus(status);
+                    if (status.signedTodayKnown() && status.signedToday()) {
+                        BgSigninWorker.resetRetryCount();
+                        recordResult(SigninEngine.Outcome.ALREADY_SIGNED, "今日已签到");
+                        info("Background sign-in: ALREADY_SIGNED continueDays=" + status.totalContinueDays());
+                        claimEligibleRewards(status.totalContinueDays());
+                        return;
+                    }
+                    if (!status.signedTodayKnown()) {
+                        recordResult(SigninEngine.Outcome.BUSINESS_ERROR, "无法确认今日签到状态");
+                        shouldRetry = true;
+                        return;
+                    }
+                    if (SigninEngine.isInMaintenanceWindow()) {
+                        info("Background sign-in deferred (maintenance window)");
+                        shouldRetry = true;
+                        return;
+                    }
+                    attemptedSignin = true;
+                    Prefs.putString(Prefs.LAST_ATTEMPT_DATE, today);
+                    SigninEngine.SignResult result = engine.signin();
+                    recordResult(result.outcome(), result.outcome() == SigninEngine.Outcome.SUCCESS
+                            ? "已后台自动签到" : result.message());
+                    info("Background sign-in: " + result.outcome() + " http=" + result.httpCode()
+                            + " error=" + result.errorCode());
+                    if (result.outcome() == SigninEngine.Outcome.SUCCESS) {
+                        BgSigninWorker.resetRetryCount();
+                        Prefs.putString(Prefs.SIGNED_DATE, today);
+                        Prefs.putBoolean(Prefs.SIGNED_TODAY, true);
+                        Long nextDays = status.totalContinueDays() != null
+                                ? status.totalContinueDays() + 1L : null;
+                        if (nextDays != null) {
+                            Prefs.putInt(Prefs.CONTINUE_DAYS,
+                                    (int) Math.min(nextDays, Integer.MAX_VALUE));
+                        }
+                        claimEligibleRewards(nextDays);
+                        notifyTitle = "菠萝包助手 后台自动签到成功";
+                        notifyText = nextDays != null
+                                ? "今日已完成签到 · 连续签到 " + nextDays + " 天"
+                                : "今日已完成每日签到";
+                    } else if (result.outcome() == SigninEngine.Outcome.ALREADY_SIGNED) {
+                        BgSigninWorker.resetRetryCount();
+                        Prefs.putString(Prefs.SIGNED_DATE, today);
+                        Prefs.putBoolean(Prefs.SIGNED_TODAY, true);
+                        claimEligibleRewards(status.totalContinueDays());
+                    } else if (result.outcome() == SigninEngine.Outcome.SESSION_INVALID) {
+                        notifyTitle = "菠萝包助手 自动签到需要登录";
+                        notifyText = "登录状态已失效，请打开菠萝包重新登录";
+                    } else if (result.outcome() == SigninEngine.Outcome.RISK_CONTROL) {
+                        notifyTitle = "菠萝包助手 自动签到已暂停";
+                        notifyText = "触发接口风控，请打开菠萝包手动签到";
+                    } else if (result.outcome() == SigninEngine.Outcome.NETWORK_ERROR
+                            || result.outcome() == SigninEngine.Outcome.MAINTENANCE) {
+                        Prefs.putString(Prefs.LAST_ATTEMPT_DATE, "");
+                        shouldRetry = true;
+                    }
+                } catch (SigninEngine.SigninException error) {
+                    SigninEngine.Outcome outcome = outcomeFor(error);
+                    recordResult(outcome, safeMessage(error.getMessage()));
+                    info("Background sign-in failed: " + outcome + " http=" + error.httpCode()
+                            + " error=" + error.errorCode());
+                    if (outcome == SigninEngine.Outcome.NETWORK_ERROR) {
+                        if (attemptedSignin) {
+                            Prefs.putString(Prefs.LAST_ATTEMPT_DATE, "");
+                        }
+                        shouldRetry = true;
+                    } else if (outcome == SigninEngine.Outcome.SESSION_INVALID) {
+                        notifyTitle = "菠萝包助手 自动签到需要登录";
+                        notifyText = "登录状态已失效，请打开菠萝包重新登录";
+                    }
+                } catch (Throwable error) {
+                    recordResult(SigninEngine.Outcome.NETWORK_ERROR, "后台签到异常");
+                    Log.e(TAG, "Background sign-in failed", error);
+                    if (attemptedSignin) {
+                        Prefs.putString(Prefs.LAST_ATTEMPT_DATE, "");
+                    }
+                    shouldRetry = true;
+                } finally {
+                    busy.set(false);
+                    finishBg(callback, shouldRetry, notifyTitle, notifyText);
+                }
+            }
+        });
+    }
+
+    private void finishBg(final BgCallback callback, final boolean shouldRetry,
+                          final String notifyTitle, final String notifyText) {
+        if (callback == null) {
+            return;
+        }
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                callback.onFinished(shouldRetry, notifyTitle, notifyText);
+            }
+        });
     }
 
     private void finishCallback(final Runnable onDone) {
@@ -293,9 +541,11 @@ public final class SigninService implements Bridge {
             SigninEngine.SignStatus status = engine.fetchStatus();
             recordStatus(status);
             if (status.signedTodayKnown() && status.signedToday()) {
+                BgSigninWorker.resetRetryCount();
                 recordResult(SigninEngine.Outcome.ALREADY_SIGNED, "今日已签到");
                 info("Automatic sign-in: ALREADY_SIGNED");
                 claimEligibleRewards(status.totalContinueDays());
+                BgSigninWorker.syncSchedule(application);
                 return;
             }
             if (!status.signedTodayKnown()) {
@@ -319,11 +569,13 @@ public final class SigninService implements Bridge {
                     + " error=" + result.errorCode());
             if (result.outcome() == SigninEngine.Outcome.SUCCESS
                     || result.outcome() == SigninEngine.Outcome.ALREADY_SIGNED) {
+                BgSigninWorker.resetRetryCount();
                 Long days = status.totalContinueDays();
                 if (days != null && result.outcome() == SigninEngine.Outcome.SUCCESS) {
                     days = days + 1L;
                 }
                 claimEligibleRewards(days);
+                BgSigninWorker.syncSchedule(application);
             }
         } catch (SigninEngine.SigninException error) {
             SigninEngine.Outcome outcome = outcomeFor(error);
@@ -352,10 +604,19 @@ public final class SigninService implements Bridge {
         Prefs.putInt(Prefs.CONTINUE_DAYS, days == null ? 0 : (int) Math.min(days, Integer.MAX_VALUE));
         Prefs.putLong(Prefs.LAST_UPDATE_TIME, System.currentTimeMillis());
         if (status.signedTodayKnown()) {
+            boolean todaySuccess = status.today().equals(Prefs.getString(Prefs.LAST_SUCCESS_DATE, ""));
             String prevOutcome = Prefs.getString(Prefs.LAST_OUTCOME, "");
-            if (!"SUCCESS".equals(prevOutcome) && !"ALREADY_SIGNED".equals(prevOutcome)) {
-                Prefs.putString(Prefs.LAST_OUTCOME, status.signedToday() ? "ALREADY_SIGNED" : "REFRESHED");
-                Prefs.putString(Prefs.LAST_MESSAGE, status.signedToday() ? "今日已完成签到" : "状态已同步");
+            if (status.signedToday()) {
+                if (!todaySuccess) {
+                    Prefs.putString(Prefs.LAST_SUCCESS_DATE, status.today());
+                }
+                if (!(todaySuccess && ("SUCCESS".equals(prevOutcome) || "ALREADY_SIGNED".equals(prevOutcome)))) {
+                    Prefs.putString(Prefs.LAST_OUTCOME, "ALREADY_SIGNED");
+                    Prefs.putString(Prefs.LAST_MESSAGE, "今日已完成签到");
+                }
+            } else {
+                Prefs.putString(Prefs.LAST_OUTCOME, "REFRESHED");
+                Prefs.putString(Prefs.LAST_MESSAGE, "状态已同步");
             }
         }
         info("Status: today=" + status.today() + " known=" + status.signedTodayKnown()
@@ -475,9 +736,7 @@ public final class SigninService implements Bridge {
 
         @Override
         public void warn(String message) {
-            if (Prefs.getBoolean(Prefs.DEBUG, DEBUG_DEFAULT)) {
-                Log.w(TAG, message);
-            }
+            Log.w(TAG, message);
         }
     }
 }

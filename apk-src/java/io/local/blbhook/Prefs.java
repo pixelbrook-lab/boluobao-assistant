@@ -18,19 +18,43 @@ public final class Prefs {
     public static final String SIGNED_DATE = "signed_date";
     public static final String SIGNED_TODAY = "signed_today";
     public static final String CONTINUE_DAYS = "continue_days";
+    public static final String BG_SIGNIN = "bg_signin";
+    public static final String BG_SIGNIN_MINUTES = "bg_signin_minutes";
+    public static final String BG_NOTIFY = "bg_notify";
+    public static final String BG_RETRY_DATE = "bg_retry_date";
+    public static final String BG_RETRY_COUNT = "bg_retry_count";
     public static final String DEBUG = "debug";
+
+    private static volatile Context appContext;
 
     private Prefs() {
     }
 
-    public static SharedPreferences open() {
-        Context app = getCurrentApplication();
-        if (app == null) {
-            return null;
+    public static void init(Context context) {
+        if (context == null) {
+            return;
         }
-        Context storage = app.getApplicationContext();
+        Context app = context.getApplicationContext();
+        appContext = app != null ? app : context;
+    }
+
+    public static Context context() {
+        Context cached = appContext;
+        if (cached != null) {
+            return cached;
+        }
+        Context current = getCurrentApplication();
+        if (current != null) {
+            init(current);
+            return appContext;
+        }
+        return null;
+    }
+
+    public static SharedPreferences open() {
+        Context storage = context();
         if (storage == null) {
-            storage = app;
+            return null;
         }
         return storage.getSharedPreferences(NAME, Context.MODE_PRIVATE);
     }

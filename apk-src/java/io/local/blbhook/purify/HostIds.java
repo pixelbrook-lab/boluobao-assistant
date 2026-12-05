@@ -14,6 +14,7 @@ import java.util.Map;
 public final class HostIds {
     private static final String HOST_PACKAGE = "com.sfacg";
     private static final Map<String, Integer> CACHE = new HashMap<String, Integer>();
+    private static final Map<String, Integer> DRAWABLE_CACHE = new HashMap<String, Integer>();
 
     private HostIds() {
     }
@@ -41,6 +42,41 @@ public final class HostIds {
             CACHE.put(name, Integer.valueOf(resolved));
         }
         return resolved;
+    }
+
+    public static int drawable(Resources resources, String name) {
+        if (resources == null || name == null || name.isEmpty()) {
+            return 0;
+        }
+        synchronized (DRAWABLE_CACHE) {
+            Integer cached = DRAWABLE_CACHE.get(name);
+            if (cached != null) {
+                return cached.intValue();
+            }
+        }
+        int resolved = 0;
+        try {
+            resolved = resources.getIdentifier(name, "drawable", HOST_PACKAGE);
+        } catch (Throwable ignored) {
+            resolved = 0;
+        }
+        if (resolved != 0) {
+            synchronized (DRAWABLE_CACHE) {
+                DRAWABLE_CACHE.put(name, Integer.valueOf(resolved));
+            }
+        }
+        return resolved;
+    }
+
+    public static int drawable(Context context, String name) {
+        if (context == null || name == null || name.isEmpty()) {
+            return 0;
+        }
+        try {
+            return drawable(context.getResources(), name);
+        } catch (Throwable ignored) {
+            return 0;
+        }
     }
 
     public static View find(View root, Context context, String name) {

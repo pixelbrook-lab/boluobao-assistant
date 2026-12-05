@@ -3,11 +3,14 @@ package io.local.blbhook;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import java.io.FileInputStream;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.libxposed.api.XposedModule;
@@ -24,8 +27,11 @@ public final class HookEntry extends XposedModule {
     private static final String MAIN_ACTIVITY = "com.sf.ui.main.MainActivity";
     private static final String SPLASH_ACTIVITY = "com.sf.ui.launcher.SplashSecondActivity";
 
+    private volatile String processName;
     private final AtomicBoolean attachHooked = new AtomicBoolean(false);
+    private final AtomicBoolean onCreateHooked = new AtomicBoolean(false);
     private final AtomicBoolean activityHooked = new AtomicBoolean(false);
+    private final AtomicBoolean readyLogged = new AtomicBoolean(false);
     private final HostHooks hostHooks = new HostHooks(this);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -36,7 +42,8 @@ public final class HookEntry extends XposedModule {
     @Override
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
         try {
-            if (!param.isSystemServer() && TARGET.equals(param.getProcessName())) {
+            processName = param.getProcessName();
+            if (!param.isSystemServer() && TARGET.equals(processName)) {
                 installHooks("onModuleLoaded");
             }
         } catch (Throwable error) {
@@ -47,7 +54,7 @@ public final class HookEntry extends XposedModule {
     @Override
     public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
         try {
-            if (TARGET.equals(param.getPackageName())) {
+            if (TARGET.equals(param.getPackageName()) && isMainProcess()) {
                 installHooks("onPackageLoaded");
             }
         } catch (Throwable error) {
@@ -58,7 +65,7 @@ public final class HookEntry extends XposedModule {
     @Override
     public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
         try {
-            if (TARGET.equals(param.getPackageName())) {
+            if (TARGET.equals(param.getPackageName()) && isMainProcess()) {
                 installHooks("onPackageReady");
             }
         } catch (Throwable error) {
@@ -68,6 +75,7 @@ public final class HookEntry extends XposedModule {
 
     private void installHooks(String from) {
         installAttachHook(from);
+        installOnCreateHook(from);
         installActivityHooks();
         LayoutTracker.install(this);
         PopupBlocker.install(this);
@@ -83,11 +91,10 @@ public final class HookEntry extends XposedModule {
                 Object result = chain.proceed();
                 try {
                     Object self = chain.getThisObject();
-                    if (self instanceof Application && TARGET.equals(((Application) self).getPackageName())) {
-                        Application app = (Application) self;
-                        hostHooks.install(app);
-                        SigninService.get().initialize(app);
-                        safeInfo("BLBHook 0.4.0 ready in com.sfacg");
+                    if (self instanceof Application
+                            && TARGET.equals(((Application) self).getPackageName())
+                            && isMainProcess()) {
+                        initInHostApplication((Application) self);
                     }
                 } catch (Throwable error) {
                     safeError("Application.attach observer failed", error);
@@ -97,6 +104,91 @@ public final class HookEntry extends XposedModule {
         } catch (Throwable error) {
             attachHooked.set(false);
             safeError("Failed to hook Application.attach from " + from, error);
+        }
+    }
+
+    private void installOnCreateHook(String from) {
+        if (!onCreateHooked.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            Method onCreate = Application.class.getDeclaredMethod("onCreate");
+            hook(onCreate).setId("blbhook-application-oncreate").intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    Object self = chain.getThisObject();
+                    if (self instanceof Application
+                            && TARGET.equals(((Application) self).getPackageName())
+                            && isMainProcess()) {
+                        initInHostApplication((Application) self);
+                    }
+                } catch (Throwable error) {
+                    safeError("Application.onCreate observer failed", error);
+                }
+                return result;
+            });
+        } catch (Throwable error) {
+            onCreateHooked.set(false);
+            safeError("Failed to hook Application.onCreate from " + from, error);
+        }
+    }
+
+    private void initInHostApplication(Application app) {
+        Prefs.init(app);
+        hostHooks.install(app);
+        SigninService.get().initialize(app);
+        BgSigninWorker.install(this, app);
+        if (readyLogged.compareAndSet(false, true)) {
+            safeInfo("BLBHook 0.5.0 ready in com.sfacg");
+        }
+    }
+
+    private boolean isMainProcess() {
+        String name = processName;
+        if (name != null && !name.isEmpty()) {
+            return TARGET.equals(name);
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                String current = Application.getProcessName();
+                if (current != null && !current.isEmpty()) {
+                    processName = current;
+                    return TARGET.equals(current);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        String cmdline = readProcessNameFromProc();
+        if (cmdline != null && !cmdline.isEmpty()) {
+            processName = cmdline;
+            return TARGET.equals(cmdline);
+        }
+        return true;
+    }
+
+    private static String readProcessNameFromProc() {
+        FileInputStream input = null;
+        try {
+            input = new FileInputStream("/proc/self/cmdline");
+            byte[] buf = new byte[128];
+            int count = input.read(buf);
+            if (count <= 0) {
+                return null;
+            }
+            int end = 0;
+            while (end < count && buf[end] != 0) {
+                end++;
+            }
+            return new String(buf, 0, end, StandardCharsets.UTF_8).trim();
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (input != null) {
+                try {
+                    input.close();
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 

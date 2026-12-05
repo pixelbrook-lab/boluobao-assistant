@@ -31,8 +31,40 @@ public final class PurifySpecTest {
             assertTrue(PurifySpec.rule(r.key) == r, "lookup mismatch for " + r.key);
             assertTrue(!r.title.contains("青少年") && !r.title.contains("隐私") && !r.title.contains("水印"),
                     "disallowed compliance/watermark rule: " + r.title);
+            assertTrue(!r.title.contains("BLBHook") && !r.subtitle.contains("BLBHook"),
+                    "stale BLBHook display name in rule: " + r.key);
         }
-        assertTrue(PurifySpec.rules().size() >= 55, "expected comprehensive rule set");
+        assertTrue(PurifySpec.rules().size() == 67,
+                "expected 67 rules, got " + PurifySpec.rules().size());
+
+        // Verify v0.5.0 rules and defaults
+        assertRule(PurifySpec.KEY_POPUP_SIGN_PROMO, PurifySpec.GROUP_POPUP, true);
+        assertRule(PurifySpec.KEY_POPUP_SIGN_DIALOG, PurifySpec.GROUP_POPUP, false);
+        assertRule(PurifySpec.KEY_READER_SHARE_GUIDE, PurifySpec.GROUP_READER, true);
+        assertRule(PurifySpec.KEY_LIB_TAB_NOVEL, PurifySpec.GROUP_LIBRARY, false);
+        assertRule(PurifySpec.KEY_LIB_TAB_COMIC, PurifySpec.GROUP_LIBRARY, false);
+        assertRule(PurifySpec.KEY_LIB_TAB_AUDIO, PurifySpec.GROUP_LIBRARY, false);
+        assertRule(PurifySpec.KEY_LIB_TAB_SHORT, PurifySpec.GROUP_LIBRARY, false);
+
+        // Verify v0.5.0 watched layouts
+        String[] watched = new String[] {
+                "layout_sign_dialog",
+                "sf_item_album_index_ad",
+                "sf_item_short_novel_index_ad",
+                "sf_item_chatnovel_index_ad",
+                "blb_reader_fragment_menu_click_tips"
+        };
+        for (String layout : watched) {
+            assertTrue(PurifySpec.isWatchedLayout(layout), "expected watched layout: " + layout);
+        }
+    }
+
+    private static void assertRule(String key, String groupId, boolean defaultEnabled) {
+        PurifySpec.Rule r = PurifySpec.rule(key);
+        assertTrue(r != null, "missing rule: " + key);
+        assertTrue(groupId.equals(r.groupId), "wrong group for " + key + ": " + r.groupId);
+        assertTrue(r.defaultEnabled == defaultEnabled,
+                "wrong default for " + key + ": " + r.defaultEnabled);
     }
 
     private static void testConfigStore() {
@@ -51,6 +83,13 @@ public final class PurifySpecTest {
         });
         assertTrue(cfg.isMasterEnabled(), "master should default on");
         assertTrue(cfg.isEffective(PurifySpec.KEY_POPUP_POSTER), "poster popup default on");
+        assertTrue(cfg.isEffective(PurifySpec.KEY_POPUP_SIGN_PROMO), "sign promo default on");
+        assertTrue(!cfg.isEffective(PurifySpec.KEY_POPUP_SIGN_DIALOG), "sign dialog block default off");
+        assertTrue(cfg.isEffective(PurifySpec.KEY_READER_SHARE_GUIDE), "reader share guide default on");
+        assertTrue(!cfg.isEffective(PurifySpec.KEY_LIB_TAB_NOVEL), "lib tab novel default off");
+        assertTrue(!cfg.isEffective(PurifySpec.KEY_LIB_TAB_COMIC), "lib tab comic default off");
+        assertTrue(!cfg.isEffective(PurifySpec.KEY_LIB_TAB_AUDIO), "lib tab audio default off");
+        assertTrue(!cfg.isEffective(PurifySpec.KEY_LIB_TAB_SHORT), "lib tab short default off");
         assertTrue(!cfg.isEffective(PurifySpec.KEY_LIB_SEARCH), "search box default off");
 
         cfg.setMasterEnabled(false);
@@ -113,6 +152,7 @@ public final class PurifySpecTest {
         String[] safeAllow = new String[] {
                 "com.sf.ui.main.MainActivity",
                 "com.sf.ui.launcher.SplashSecondActivity",
+                "com.sf.ui.launcher.LauncherActivity",
                 "com.sf.ui.novel.detail.NovelDetailListActivity",
                 "com.sf.ui.novel.reader.ReaderActivity",
                 "com.sf.ui.search.SearchActivity",

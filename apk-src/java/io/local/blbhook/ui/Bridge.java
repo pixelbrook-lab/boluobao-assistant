@@ -15,6 +15,20 @@ public interface Bridge {
 
     void setClaimRewardsEnabled(boolean v);
 
+    boolean isBgSigninEnabled();
+
+    void setBgSigninEnabled(boolean v);
+
+    int getBgSigninMinutes();
+
+    void setBgSigninMinutes(int minutesFromMidnight);
+
+    String getNextBgScheduleSummary();
+
+    boolean isBgNotifyEnabled();
+
+    void setBgNotifyEnabled(boolean v);
+
     boolean isPurifyMasterEnabled();
 
     void setPurifyMasterEnabled(boolean v);
@@ -34,4 +48,6 @@ public interface Bridge {
     void refresh(Runnable onDone);
 
     void signNow(Runnable onDone);
+
+    void testBgSignin(Runnable onDone);
 }

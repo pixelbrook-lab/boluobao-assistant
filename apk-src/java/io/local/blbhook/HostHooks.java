@@ -5,6 +5,7 @@ import android.util.Log;
 
 import java.lang.reflect.Method;
 import java.net.URI;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.libxposed.api.XposedModule;
@@ -16,24 +17,31 @@ public final class HostHooks {
 
     private static volatile SignedSnapshot snapshot;
     private static volatile Object apiClient;
+    private static volatile Object directApiClient;
 
     private final XposedModule module;
-    private final AtomicBoolean installed = new AtomicBoolean(false);
+    private final AtomicBoolean requestBuildHooked = new AtomicBoolean(false);
+    private final AtomicBoolean newCallHooked = new AtomicBoolean(false);
+    private final AtomicBoolean clientBuildHooked = new AtomicBoolean(false);
 
     public HostHooks(XposedModule module) {
         this.module = module;
     }
 
     public void install(Application application) {
-        if (application == null || !installed.compareAndSet(false, true)) {
+        if (application == null) {
             return;
         }
         ClassLoader loader = application.getClassLoader();
         installRequestBuild(loader);
         installNewCall(loader);
+        installClientBuild(loader);
     }
 
     private void installRequestBuild(ClassLoader loader) {
+        if (!requestBuildHooked.compareAndSet(false, true)) {
+            return;
+        }
         try {
             Class<?> builderType = Class.forName("okhttp3.Request$Builder", false, loader);
             Class<?> requestType = Class.forName("okhttp3.Request", false, loader);
@@ -49,7 +57,8 @@ public final class HostHooks {
                             Object security = requestHeader.invoke(result, "SFSecurity");
                             String value = security == null ? null : String.valueOf(security);
                             if (value != null && !value.trim().isEmpty()) {
-                                snapshot = new SignedSnapshot(result, apiClient, System.currentTimeMillis());
+                                Object bestClient = directApiClient != null ? directApiClient : apiClient;
+                                snapshot = new SignedSnapshot(result, bestClient, System.currentTimeMillis());
                             }
                         }
                     }
@@ -60,12 +69,15 @@ public final class HostHooks {
             });
             Log.i("BLBHook", "Host request signature capture ready");
         } catch (Throwable t) {
-            installed.set(false);
+            requestBuildHooked.set(false);
             Log.e("BLBHook", "failed to hook request signing", t);
         }
     }
 
     private void installNewCall(ClassLoader loader) {
+        if (!newCallHooked.compareAndSet(false, true)) {
+            return;
+        }
         try {
             Class<?> clientType = Class.forName("okhttp3.OkHttpClient", false, loader);
             Class<?> requestType = Class.forName("okhttp3.Request", false, loader);
@@ -73,14 +85,25 @@ public final class HostHooks {
             Method newCall = clientType.getDeclaredMethod("newCall", requestType);
             module.hook(newCall).setId("blbhook-api-client").intercept(chain -> {
                 try {
-                    Object request = chain.getArg(0);
-                    Object url = request == null ? null : requestUrl.invoke(request);
-                    if (url != null && isApiUrl(String.valueOf(url))) {
-                        Object client = chain.getThisObject();
-                        apiClient = client;
-                        SignedSnapshot current = snapshot;
-                        if (current != null && current.request == request && current.client == null) {
-                            snapshot = new SignedSnapshot(current.request, client, current.capturedAtMs);
+                    if (!isInternal()) {
+                        Object request = chain.getArg(0);
+                        Object url = request == null ? null : requestUrl.invoke(request);
+                        if (url != null && isApiUrl(String.valueOf(url))) {
+                            Object client = chain.getThisObject();
+                            if (client != null) {
+                                boolean verified = isHostApiClient(client);
+                                if (verified) {
+                                    directApiClient = client;
+                                    apiClient = client;
+                                } else if (apiClient == null) {
+                                    apiClient = client;
+                                }
+                                SignedSnapshot current = snapshot;
+                                if (current != null && current.request == request && current.client == null) {
+                                    Object bestClient = directApiClient != null ? directApiClient : client;
+                                    snapshot = new SignedSnapshot(current.request, bestClient, current.capturedAtMs);
+                                }
+                            }
                         }
                     }
                 } catch (Throwable t) {
@@ -90,8 +113,70 @@ public final class HostHooks {
             });
             Log.i("BLBHook", "Host API client capture ready");
         } catch (Throwable t) {
-            installed.set(false);
+            newCallHooked.set(false);
             Log.e("BLBHook", "failed to hook API client", t);
+        }
+    }
+
+    /**
+     * Captures the host's official API OkHttpClient as soon as Application.onCreate() builds it
+     * (containing the host's SFSecurity signing interceptor + persistent CookieJar), so background
+     * sign-in works even without an Activity triggering an API request first.
+     */
+    private void installClientBuild(ClassLoader loader) {
+        if (!clientBuildHooked.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            Class<?> builderType = Class.forName("okhttp3.OkHttpClient$Builder", false, loader);
+            Method build = builderType.getDeclaredMethod("build");
+            module.hook(build).setId("blbhook-client-build").intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    if (result != null && isHostApiClient(result)) {
+                        directApiClient = result;
+                        apiClient = result;
+                    }
+                } catch (Throwable ignored) {
+                }
+                return result;
+            });
+            Log.i("BLBHook", "Host OkHttpClient builder capture ready");
+        } catch (Throwable t) {
+            clientBuildHooked.set(false);
+            Log.w("BLBHook", "optional OkHttpClient.Builder.build hook skipped: " + t.getClass().getSimpleName());
+        }
+    }
+
+    private static boolean isHostApiClient(Object client) {
+        try {
+            Method interceptorsMethod = client.getClass().getMethod("interceptors");
+            Object listObj = interceptorsMethod.invoke(client);
+            if (!(listObj instanceof List)) {
+                return false;
+            }
+            List<?> interceptors = (List<?>) listObj;
+            boolean hasApiLogger = false;
+            boolean hasExtraInterceptor = interceptors.size() >= 2;
+            for (int i = 0; i < interceptors.size(); i++) {
+                Object it = interceptors.get(i);
+                if (it != null && it.getClass().getName().contains("SFApiLoggingInterceptor")) {
+                    hasApiLogger = true;
+                }
+            }
+            if (!hasApiLogger || !hasExtraInterceptor) {
+                return false;
+            }
+            Method cookieJarMethod = client.getClass().getMethod("cookieJar");
+            Object jar = cookieJarMethod.invoke(client);
+            if (jar == null) {
+                return false;
+            }
+            // Exclude OkHttp's default NO_COOKIES stub (okhttp3.CookieJar$Companion$NoCookies / CookieJar$1)
+            String jarName = jar.getClass().getName();
+            return !jarName.startsWith("okhttp3.");
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -128,6 +213,19 @@ public final class HostHooks {
             return null;
         }
         return current;
+    }
+
+    /**
+     * Returns only a verified host API OkHttpClient containing both the host's signing
+     * interceptor + SFApiLoggingInterceptor and a non-default persistent CookieJar.
+     */
+    public static Object verifiedApiClient() {
+        return directApiClient;
+    }
+
+    public static Object directApiClient() {
+        Object direct = directApiClient;
+        return direct != null ? direct : apiClient;
     }
 
     public static final class SignedSnapshot {

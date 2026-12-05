@@ -31,6 +31,8 @@ public final class PurifySpec {
     public static final String KEY_POPUP_SPLASH_SKIP = "popup_splash_skip";
     public static final String KEY_POPUP_BOTTOM_BAR = "popup_bottom_bar";
     public static final String KEY_POPUP_OVERLAY_HOST = "popup_overlay_host";
+    public static final String KEY_POPUP_SIGN_PROMO = "popup_sign_promo";
+    public static final String KEY_POPUP_SIGN_DIALOG = "popup_sign_dialog";
 
     // Bottom Nav keys
     public static final String KEY_NAV_CENTER_ACT = "nav_center_act";
@@ -61,6 +63,10 @@ public final class PurifySpec {
     public static final String KEY_LIB_HISTORY = "lib_history";
     public static final String KEY_LIB_SEARCH = "lib_search";
     public static final String KEY_LIB_TABS = "lib_tabs";
+    public static final String KEY_LIB_TAB_NOVEL = "lib_tab_novel";
+    public static final String KEY_LIB_TAB_COMIC = "lib_tab_comic";
+    public static final String KEY_LIB_TAB_AUDIO = "lib_tab_audio";
+    public static final String KEY_LIB_TAB_SHORT = "lib_tab_short";
 
     // Novel Detail keys
     public static final String KEY_DETAIL_FLOAT_MASCOT = "detail_float_mascot";
@@ -74,6 +80,7 @@ public final class PurifySpec {
     public static final String KEY_DETAIL_TAGS = "detail_tags";
 
     // Reader & Chapter-end keys
+    public static final String KEY_READER_SHARE_GUIDE = "reader_share_guide";
     public static final String KEY_READER_FLOAT_OP = "reader_float_op";
     public static final String KEY_READER_CARD_REWARD = "reader_card_reward";
     public static final String KEY_READER_END_ACT = "reader_end_act";
@@ -200,6 +207,10 @@ public final class PurifySpec {
                 "隐藏开屏广告图并自动触发跳过按钮", true));
         rules.add(new Rule(KEY_POPUP_BOTTOM_BAR, GROUP_POPUP, "隐藏底部浮动推广条",
                 "隐藏底栏上方的全宽浮动运营横幅", true));
+        rules.add(new Rule(KEY_POPUP_SIGN_PROMO, GROUP_POPUP, "隐藏签到弹窗内推广内容",
+                "隐藏看视频领代券、编辑推荐与连签21天挑战，保留7日签到网格", true));
+        rules.add(new Rule(KEY_POPUP_SIGN_DIALOG, GROUP_POPUP, "拦截每日签到弹窗",
+                "直接拦截每日签到弹窗（已开自动签到时可选开启）", false));
         rules.add(new Rule(KEY_POPUP_SYS_DIALOG, GROUP_POPUP, "拦截系统公告弹窗",
                 "拦截 SysDialogActivity 系统公告提示", false));
         rules.add(new Rule(KEY_POPUP_OVERLAY_HOST, GROUP_POPUP, "强力屏蔽主界面通用浮层",
@@ -215,7 +226,7 @@ public final class PurifySpec {
         rules.add(new Rule(KEY_NAV_TAB_SHELF, GROUP_NAV, "隐藏「书架」标签",
                 "隐藏底部导航栏的书架入口", false));
         rules.add(new Rule(KEY_NAV_TAB_MINE, GROUP_NAV, "隐藏「我的」标签",
-                "隐藏后可长按书架标题栏打开 BLBHook", false));
+                "隐藏后可长按书架标题栏打开菠萝包助手", false));
         rules.add(new Rule(KEY_NAV_ENTIRE_BAR, GROUP_NAV, "隐藏整条底部导航栏",
                 "彻底隐藏底栏并消除底部空白（长按书架标题打开设置）", false));
 
@@ -258,6 +269,14 @@ public final class PurifySpec {
                 "隐藏书库顶部搜索栏（开启后将失去首页搜索入口）", false));
         rules.add(new Rule(KEY_LIB_TABS, GROUP_LIBRARY, "隐藏顶部分类栏",
                 "隐藏轻小说/漫画/有声/短篇切换栏", false));
+        rules.add(new Rule(KEY_LIB_TAB_NOVEL, GROUP_LIBRARY, "隐藏「轻小说」分类标签",
+                "单独隐藏书库顶栏中的「轻小说」标签", false));
+        rules.add(new Rule(KEY_LIB_TAB_COMIC, GROUP_LIBRARY, "隐藏「漫画」分类标签",
+                "单独隐藏书库顶栏中的「漫画」标签", false));
+        rules.add(new Rule(KEY_LIB_TAB_AUDIO, GROUP_LIBRARY, "隐藏「有声」分类标签",
+                "单独隐藏书库顶栏中的「有声」标签", false));
+        rules.add(new Rule(KEY_LIB_TAB_SHORT, GROUP_LIBRARY, "隐藏「短篇」分类标签",
+                "单独隐藏书库顶栏中的「短篇」标签", false));
 
         // 5. Novel Detail
         rules.add(new Rule(KEY_DETAIL_FLOAT_MASCOT, GROUP_DETAIL, "隐藏悬浮活动挂件",
@@ -280,6 +299,8 @@ public final class PurifySpec {
                 "隐藏古风种草/治愈/仙侠等作品标签", false));
 
         // 6. Reader & Chapter-End
+        rules.add(new Rule(KEY_READER_SHARE_GUIDE, GROUP_READER, "隐藏阅读页操作引导遮罩",
+                "隐藏长按分享、菜单与弹幕等全屏新手引导遮罩", true));
         rules.add(new Rule(KEY_READER_FLOAT_OP, GROUP_READER, "隐藏阅读页悬浮运营图标",
                 "隐藏阅读界面右上/侧边活动图与悬浮徽章", true));
         rules.add(new Rule(KEY_READER_CARD_REWARD, GROUP_READER, "隐藏阅读页卡牌奖励",
@@ -369,8 +390,10 @@ public final class PurifySpec {
         layouts.add("sf_reg_reward_image_dialog");
         layouts.add("layout_welfare_redbag_dialog");
         layouts.add("layout_member_open_dialog");
+        layouts.add("layout_sign_dialog");
         layouts.add("layout_push_notify");
         layouts.add("layout_push_my_notify");
+        layouts.add("blb_reader_fragment_menu_click_tips");
         layouts.add("adx_interstitial_ad_dialog_layout");
         layouts.add("zfcj_layout_native_ad_pop");
         layouts.add("activity_vlion_jdinterstitial");
@@ -382,6 +405,9 @@ public final class PurifySpec {
         layouts.add("sf_fragment_mine");
         layouts.add("dy_sf_fragment_mine");
         layouts.add("sf_item_recommend_ad");
+        layouts.add("sf_item_album_index_ad");
+        layouts.add("sf_item_short_novel_index_ad");
+        layouts.add("sf_item_chatnovel_index_ad");
         layouts.add("sf_item_recommend_act_saimoe_tournament");
         layouts.add("sf_item_recommend_act_push");
         layouts.add("sf_item_index_act_push");

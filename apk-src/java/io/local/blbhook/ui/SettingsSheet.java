@@ -44,13 +44,14 @@ import java.util.WeakHashMap;
 
 import io.local.blbhook.purify.PopupBlocker;
 import io.local.blbhook.purify.PurifySpec;
+import io.local.blbhook.sfacg.BgScheduleMath;
 
 /**
  * Bottom-sheet settings dialog owned by the host {@link Activity}. All views are built in code
  * using {@link HostTheme} so the sheet seamlessly follows Boluobao's light/dark palette.
  */
 public final class SettingsSheet {
-    public static final String MODULE_VERSION = "0.4.0";
+    public static final String MODULE_VERSION = "0.5.0";
     public static final String HOST_VERSION = "5.2.96";
 
     private static final String TAG = "BLBHook";
@@ -90,6 +91,12 @@ public final class SettingsSheet {
     private final ProgressBar progress;
     private final Switch autoSwitch;
     private final Switch claimSwitch;
+    private final Switch bgSigninSwitch;
+    private final View bgTimeRow;
+    private TextView bgTimeSubtitle;
+    private TextView bgTimePill;
+    private final Switch bgNotifySwitch;
+    private TextView bgTestButton;
     private final Switch purifyMasterSwitch;
     private TextView purifySummaryView;
     private TextView resetPurifyBtn;
@@ -212,6 +219,19 @@ public final class SettingsSheet {
         autoSwitch = addSwitchRow(signinSwitches, "自动签到", "打开菠萝包时自动完成每日签到", 15f);
         signinSwitches.addView(hairline());
         claimSwitch = addSwitchRow(signinSwitches, "自动领取连续签到奖励", "签到后领取已达标的连签奖励", 15f);
+        signinSwitches.addView(hairline());
+        bgSigninSwitch = addSwitchRow(signinSwitches, "后台定时自动签到",
+                "不打开菠萝包也在后台静默完成每日签到（建议设为省电无限制）", 15f);
+        signinSwitches.addView(hairline());
+        bgTimeRow = buildBgTimeRow();
+        signinSwitches.addView(bgTimeRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        signinSwitches.addView(hairline());
+        bgNotifySwitch = addSwitchRow(signinSwitches, "后台签到结果通知",
+                "静默签到完成或登录失效时发送系统通知", 15f);
+        signinSwitches.addView(hairline());
+        signinSwitches.addView(buildBgTestRow(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         column.addView(signinSwitches, inset(ViewGroup.LayoutParams.WRAP_CONTENT));
         column.addView(spacer(theme.dp(18)));
 
@@ -571,7 +591,7 @@ public final class SettingsSheet {
 
         LinearLayout titles = new LinearLayout(activity);
         titles.setOrientation(LinearLayout.VERTICAL);
-        TextView title = label("BLBHook", 18f, theme.textPrimary, true);
+        TextView title = label("菠萝包助手", 18f, theme.textPrimary, true);
         TextView subtitle = label("菠萝包轻小说增强 · v" + MODULE_VERSION, 12f, theme.textSecondary, false);
         LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -635,6 +655,59 @@ public final class SettingsSheet {
         card.addView(lastView, lastLp);
         card.setContentDescription("刷新签到状态");
         return card;
+    }
+
+    private View buildBgTimeRow() {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(theme.dp(54));
+        row.setPadding(theme.dp(16), theme.dp(8), theme.dp(14), theme.dp(8));
+        row.setClickable(true);
+        row.setForeground(ripple(0x22FF403A, theme.radiusCard));
+
+        LinearLayout texts = new LinearLayout(activity);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView titleView = label("每日后台签到时间", 15f, theme.textPrimary, false);
+        bgTimeSubtitle = label("点击切换时段（避开 0–1 点维护窗口）", 12f, theme.textSecondary, false);
+        bgTimeSubtitle.setMaxLines(2);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = theme.dp(2);
+        texts.addView(titleView);
+        texts.addView(bgTimeSubtitle, subLp);
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        bgTimePill = label("08:00", 13f, theme.brand, true);
+        bgTimePill.setPadding(theme.dp(12), theme.dp(5), theme.dp(12), theme.dp(5));
+        bgTimePill.setBackground(rounded(theme.paleAccent, theme.dp(12)));
+        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillLp.leftMargin = theme.dp(8);
+        row.addView(bgTimePill, pillLp);
+        return row;
+    }
+
+    private View buildBgTestRow() {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(theme.dp(42));
+        row.setPadding(theme.dp(16), theme.dp(6), theme.dp(14), theme.dp(8));
+
+        TextView hint = label("静默后台链路自检与计划刷新", 12f, theme.textSecondary, false);
+        row.addView(hint, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        bgTestButton = label("立即测试后台签到", 12f, theme.brand, true);
+        bgTestButton.setPadding(theme.dp(12), theme.dp(5), theme.dp(12), theme.dp(5));
+        bgTestButton.setBackground(rounded(theme.paleAccent, theme.dp(12)));
+        bgTestButton.setClickable(true);
+        bgTestButton.setForeground(ripple(0x22FF403A, theme.dp(12)));
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnLp.leftMargin = theme.dp(8);
+        row.addView(bgTestButton, btnLp);
+        return row;
     }
 
     private View buildPurifyHeader() {
@@ -907,6 +980,7 @@ public final class SettingsSheet {
                 }
                 try {
                     current.setAutoSigninEnabled(isChecked);
+                    refreshBgScheduleRow(current);
                 } catch (RuntimeException ex) {
                     Log.w(TAG, "setAutoSigninEnabled failed", ex);
                     suppressSwitch = true;
@@ -933,6 +1007,66 @@ public final class SettingsSheet {
                     button.setChecked(!isChecked);
                     suppressSwitch = false;
                 }
+            }
+        });
+        bgSigninSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton button, boolean isChecked) {
+                if (suppressSwitch) {
+                    return;
+                }
+                Bridge current = bridge;
+                if (current == null) {
+                    return;
+                }
+                try {
+                    current.setBgSigninEnabled(isChecked);
+                    refreshBgScheduleRow(current);
+                } catch (RuntimeException ex) {
+                    Log.w(TAG, "setBgSigninEnabled failed", ex);
+                    suppressSwitch = true;
+                    button.setChecked(!isChecked);
+                    suppressSwitch = false;
+                }
+            }
+        });
+        bgTimeRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Bridge current = bridge;
+                if (current == null) {
+                    return;
+                }
+                int nextMinutes = BgScheduleMath.nextPresetMinutes(current.getBgSigninMinutes());
+                current.setBgSigninMinutes(nextMinutes);
+                refreshBgScheduleRow(current);
+                Toasts.show(activity, "后台签到时间已设为每天 " + BgScheduleMath.formatHm(nextMinutes));
+            }
+        });
+        bgNotifySwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton button, boolean isChecked) {
+                if (suppressSwitch) {
+                    return;
+                }
+                Bridge current = bridge;
+                if (current == null) {
+                    return;
+                }
+                try {
+                    current.setBgNotifyEnabled(isChecked);
+                } catch (RuntimeException ex) {
+                    Log.w(TAG, "setBgNotifyEnabled failed", ex);
+                    suppressSwitch = true;
+                    button.setChecked(!isChecked);
+                    suppressSwitch = false;
+                }
+            }
+        });
+        bgTestButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startBgTest();
             }
         });
         purifyMasterSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
@@ -973,7 +1107,7 @@ public final class SettingsSheet {
                 aboutTaps++;
                 if (aboutTaps >= 5) {
                     aboutTaps = 0;
-                    Toasts.show(activity, "BLBHook v" + MODULE_VERSION + " · " + PurifySpec.rules().size() + " 项净化开关");
+                    Toasts.show(activity, "菠萝包助手 v" + MODULE_VERSION + " · " + PurifySpec.rules().size() + " 项净化开关");
                 }
             }
         });
@@ -1015,6 +1149,26 @@ public final class SettingsSheet {
             });
         } catch (RuntimeException ex) {
             Log.w(TAG, "signNow failed", ex);
+            onAsyncFinished();
+        }
+    }
+
+    private void startBgTest() {
+        final Bridge current = bridge;
+        if (current == null || isBusy(current)) {
+            return;
+        }
+        localBusy = true;
+        render(current);
+        try {
+            current.testBgSignin(new Runnable() {
+                @Override
+                public void run() {
+                    onAsyncFinished();
+                }
+            });
+        } catch (RuntimeException ex) {
+            Log.w(TAG, "testBgSignin failed", ex);
             onAsyncFinished();
         }
     }
@@ -1064,6 +1218,11 @@ public final class SettingsSheet {
         signButton.setClickable(!busy);
         signButton.setBackground(pill(!busy));
         signButton.setTextColor(busy ? DISABLED_TEXT : Color.WHITE);
+        if (bgTestButton != null) {
+            bgTestButton.setEnabled(!busy);
+            bgTestButton.setClickable(!busy);
+            bgTestButton.setAlpha(busy ? 0.5f : 1f);
+        }
         progress.setVisibility(busy ? View.VISIBLE : View.GONE);
     }
 
@@ -1078,10 +1237,32 @@ public final class SettingsSheet {
             claimSwitch.setChecked(source.isClaimRewardsEnabled());
         } catch (RuntimeException ex) {
             Log.w(TAG, "isClaimRewardsEnabled failed", ex);
+        }
+        try {
+            bgSigninSwitch.setChecked(source.isBgSigninEnabled());
+        } catch (RuntimeException ex) {
+            Log.w(TAG, "isBgSigninEnabled failed", ex);
+        }
+        try {
+            bgNotifySwitch.setChecked(source.isBgNotifyEnabled());
+        } catch (RuntimeException ex) {
+            Log.w(TAG, "isBgNotifyEnabled failed", ex);
         } finally {
             suppressSwitch = false;
         }
+        refreshBgScheduleRow(source);
         bindPurifySwitches(source);
+    }
+
+    private void refreshBgScheduleRow(Bridge source) {
+        try {
+            boolean active = source.isAutoSigninEnabled() && source.isBgSigninEnabled();
+            bgTimeRow.setAlpha(active ? 1f : 0.55f);
+            bgTimePill.setText(BgScheduleMath.formatHm(source.getBgSigninMinutes()));
+            bgTimeSubtitle.setText(source.getNextBgScheduleSummary() + " · 点击切换时段");
+        } catch (RuntimeException ex) {
+            Log.w(TAG, "refreshBgScheduleRow failed", ex);
+        }
     }
 
     private void bindPurifySwitches(Bridge source) {
@@ -1226,6 +1407,12 @@ public final class SettingsSheet {
         signButton.setOnClickListener(null);
         autoSwitch.setOnCheckedChangeListener(null);
         claimSwitch.setOnCheckedChangeListener(null);
+        bgSigninSwitch.setOnCheckedChangeListener(null);
+        bgTimeRow.setOnClickListener(null);
+        bgNotifySwitch.setOnCheckedChangeListener(null);
+        if (bgTestButton != null) {
+            bgTestButton.setOnClickListener(null);
+        }
         purifyMasterSwitch.setOnCheckedChangeListener(null);
         resetPurifyBtn.setOnClickListener(null);
         aboutRow.setOnClickListener(null);
