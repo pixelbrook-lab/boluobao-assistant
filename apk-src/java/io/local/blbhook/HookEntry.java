@@ -3,6 +3,8 @@ package io.local.blbhook;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import java.lang.reflect.Method;
@@ -21,6 +23,7 @@ public final class HookEntry extends XposedModule {
     private final AtomicBoolean attachHooked = new AtomicBoolean(false);
     private final AtomicBoolean activityHooked = new AtomicBoolean(false);
     private final HostHooks hostHooks = new HostHooks(this);
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     public HookEntry() {
         super();
@@ -97,7 +100,7 @@ public final class HookEntry extends XposedModule {
             Method postResume = Activity.class.getDeclaredMethod("onPostResume");
             hook(postResume).setId("blbhook-main-post-resume").intercept(chain -> {
                 Object result = chain.proceed();
-                observeMainActivity(chain.getThisObject(), false, true);
+                observeMainActivity(chain.getThisObject(), false);
                 return result;
             });
             Method focus = Activity.class.getDeclaredMethod("onWindowFocusChanged", boolean.class);
@@ -105,7 +108,7 @@ public final class HookEntry extends XposedModule {
                 Object result = chain.proceed();
                 Object focused = chain.getArg(0);
                 if (Boolean.TRUE.equals(focused)) {
-                    observeMainActivity(chain.getThisObject(), true, false);
+                    observeMainActivity(chain.getThisObject(), true);
                 }
                 return result;
             });
@@ -115,23 +118,36 @@ public final class HookEntry extends XposedModule {
         }
     }
 
-    private void observeMainActivity(Object self, boolean focused, boolean attachEntry) {
+    private void observeMainActivity(Object self, boolean focused) {
         try {
             if (self instanceof Activity && MAIN_ACTIVITY.equals(self.getClass().getName())) {
                 final Activity activity = (Activity) self;
-                if (attachEntry) {
-                    EntryAnchor.attachLongPress(activity, new Runnable() {
-                        @Override
-                        public void run() {
-                            SettingsSheet.show(activity, SigninService.get());
-                        }
-                    });
-                }
+                attachEntryWhenReady(activity, 0);
                 boolean hasFocus = focused || activity.hasWindowFocus();
                 SigninService.get().onMainActivity(activity, hasFocus);
             }
         } catch (Throwable error) {
             safeError("MainActivity observer failed", error);
+        }
+    }
+
+    private void attachEntryWhenReady(final Activity activity, final int attempt) {
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        boolean attached = EntryAnchor.attachLongPress(activity, new Runnable() {
+            @Override
+            public void run() {
+                SettingsSheet.show(activity, SigninService.get());
+            }
+        });
+        if (!attached && attempt < 5) {
+            mainHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    attachEntryWhenReady(activity, attempt + 1);
+                }
+            }, 400L);
         }
     }
 
