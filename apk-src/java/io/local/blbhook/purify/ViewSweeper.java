@@ -18,8 +18,10 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
-import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -62,11 +64,23 @@ public final class ViewSweeper {
         }
     }
 
+    private static final class HideEntry {
+        final Mode mode;
+        final String ruleKey;
+
+        HideEntry(Mode mode, String ruleKey) {
+            this.mode = mode;
+            this.ruleKey = ruleKey;
+        }
+    }
+
     private static final class SavedState {
         final boolean visSaved;
         final int visibility;
         final boolean heightSaved;
         final int height;
+        final boolean topMarginSaved;
+        final int topMargin;
         final boolean marginSaved;
         final int bottomMargin;
         final boolean bgSaved;
@@ -75,6 +89,7 @@ public final class ViewSweeper {
         final float alpha;
 
         SavedState(boolean visSaved, int visibility, boolean heightSaved, int height,
+                   boolean topMarginSaved, int topMargin,
                    boolean marginSaved, int bottomMargin,
                    boolean bgSaved, Drawable background,
                    boolean alphaSaved, float alpha) {
@@ -82,6 +97,8 @@ public final class ViewSweeper {
             this.visibility = visibility;
             this.heightSaved = heightSaved;
             this.height = height;
+            this.topMarginSaved = topMarginSaved;
+            this.topMargin = topMargin;
             this.marginSaved = marginSaved;
             this.bottomMargin = bottomMargin;
             this.bgSaved = bgSaved;
@@ -92,19 +109,26 @@ public final class ViewSweeper {
     }
 
     private static final class Plan {
-        final IdentityHashMap<View, Mode> hides = new IdentityHashMap<View, Mode>();
+        final IdentityHashMap<View, HideEntry> hides = new IdentityHashMap<View, HideEntry>();
         final IdentityHashMap<View, Integer> bottomMargins = new IdentityHashMap<View, Integer>();
         final IdentityHashMap<View, SpacerOverride> headerSpacers = new IdentityHashMap<View, SpacerOverride>();
         final IdentityHashMap<View, Integer> heightOverrides = new IdentityHashMap<View, Integer>();
 
         void hide(View v, Mode mode) {
+            hide(v, mode, null);
+        }
+
+        void hide(View v, Mode mode, String ruleKey) {
             if (v == null) {
                 return;
             }
-            Mode existing = hides.get(v);
+            HideEntry existing = hides.get(v);
             if (existing == null || mode == Mode.COLLAPSE_HEIGHT
-                    || (existing == Mode.INVISIBLE && mode == Mode.GONE)) {
-                hides.put(v, mode);
+                    || (existing.mode == Mode.INVISIBLE && mode == Mode.GONE)) {
+                hides.put(v, new HideEntry(mode, ruleKey != null ? ruleKey
+                        : (existing != null ? existing.ruleKey : null)));
+            } else if (existing.ruleKey == null && ruleKey != null) {
+                hides.put(v, new HideEntry(existing.mode, ruleKey));
             }
         }
 
@@ -131,13 +155,19 @@ public final class ViewSweeper {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final WeakHashMap<View, SavedState> savedStates = new WeakHashMap<View, SavedState>();
+    private final WeakHashMap<View, String> hiddenRuleKeys = new WeakHashMap<View, String>();
+    private final WeakHashMap<View, HideEntry> inflatedHidden = new WeakHashMap<View, HideEntry>();
     private final WeakHashMap<Activity, Set<View>> touchedByActivity = new WeakHashMap<Activity, Set<View>>();
-    private final WeakHashMap<Activity, IdentityHashMap<View, Mode>> activeHides =
-            new WeakHashMap<Activity, IdentityHashMap<View, Mode>>();
+    private final WeakHashMap<Activity, IdentityHashMap<View, HideEntry>> activeHides =
+            new WeakHashMap<Activity, IdentityHashMap<View, HideEntry>>();
     private final WeakHashMap<Activity, IdentityHashMap<View, SpacerOverride>> activeHeaderSpacers =
             new WeakHashMap<Activity, IdentityHashMap<View, SpacerOverride>>();
     private final WeakHashMap<Activity, IdentityHashMap<View, Integer>> activeHeightOverrides =
             new WeakHashMap<Activity, IdentityHashMap<View, Integer>>();
+    private final WeakHashMap<Activity, Set<ViewGroup>> trackedRecyclers =
+            new WeakHashMap<Activity, Set<ViewGroup>>();
+    private final WeakHashMap<View, Boolean> cleanRecyclerChildren = new WeakHashMap<View, Boolean>();
+    private final WeakHashMap<View, Integer> preDrawCancels = new WeakHashMap<View, Integer>();
     private final WeakHashMap<View, Long> lastTabSwitchAt = new WeakHashMap<View, Long>();
     private final WeakHashMap<View, Boolean> attachedObservers = new WeakHashMap<View, Boolean>();
     private final WeakHashMap<Activity, Runnable> pendingDebounced = new WeakHashMap<Activity, Runnable>();
@@ -182,6 +212,55 @@ public final class ViewSweeper {
             task.run();
         } else {
             main.post(task);
+        }
+    }
+
+    /**
+     * Called synchronously from {@link LayoutTracker} as soon as a watched layout finishes inflating.
+     * Collapses whole-item ad/promo RecyclerView roots before RecyclerView's first measure pass so
+     * they never flash for even 1 frame or distort scroll offsets.
+     */
+    public void onWatchedLayoutInflated(View view, String layoutName) {
+        if (view == null || layoutName == null || Looper.myLooper() != Looper.getMainLooper()) {
+            return;
+        }
+        PurifyConfig cfg = PurifyConfig.shared();
+        if (!cfg.isMasterEnabled()) {
+            return;
+        }
+        String collapseRule = PurifySpec.collapseRuleForWatchedLayout(layoutName);
+        if (collapseRule != null) {
+            if (cfg.isEffective(collapseRule)) {
+                applyImmediateHide(null, view, Mode.COLLAPSE_HEIGHT, collapseRule);
+            }
+            return;
+        }
+        if ("sf_item_recommend_hot_push".equals(layoutName)) {
+            Context ctx = view.getContext();
+            if (ctx == null) {
+                return;
+            }
+            boolean hideTips = cfg.isEffective(PurifySpec.KEY_LIB_TIPS_BUBBLE);
+            boolean hideWantLook = cfg.isEffective(PurifySpec.KEY_LIB_WANT_LOOK);
+            if (hideTips || hideWantLook) {
+                View tips = HostIds.find(view, ctx, "tips_cancel");
+                if (tips != null) {
+                    applyImmediateHide(null, tips, Mode.GONE,
+                            hideTips ? PurifySpec.KEY_LIB_TIPS_BUBBLE : PurifySpec.KEY_LIB_WANT_LOOK);
+                }
+            }
+            if (hideWantLook) {
+                View titleRow = HostIds.find(view, ctx, "hot_push_title_layout");
+                if (titleRow instanceof ViewGroup) {
+                    ViewGroup g = (ViewGroup) titleRow;
+                    for (int i = 0; i < g.getChildCount(); i++) {
+                        View c = g.getChildAt(i);
+                        if (isWantLookView(c)) {
+                            applyImmediateHide(null, c, Mode.GONE, PurifySpec.KEY_LIB_WANT_LOOK);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -234,16 +313,27 @@ public final class ViewSweeper {
                 scheduleDebouncedSweep(host);
             }
         });
-        // Zero-flash pre-draw enforcer: only checks the small set of already-hidden views (<15)
-        // so host tab switches cannot flash a hidden banner or center icon even for 1 frame.
+        // Zero-flash pre-draw enforcer: enforces hidden views AND synchronously catches newly
+        // attached/rebound RecyclerView promo items before Canvas draw, cancelling a dirty frame
+        // (bounded to 2 retries) so scrolling never flashes collapsed banners or tooltips.
         vto.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override
             public boolean onPreDraw() {
                 Activity host = ref.get();
                 if (host != null && !host.isFinishing() && !host.isDestroyed()) {
-                    enforceActiveHides(host);
+                    boolean changed = enforceActiveHides(host);
+                    changed |= enforceTrackedRecyclers(host);
                     enforceActiveHeaderSpacers(host);
                     enforceActiveHeightOverrides(host);
+                    if (changed) {
+                        Integer c = preDrawCancels.get(decor);
+                        int count = c != null ? c.intValue() : 0;
+                        if (count < 2) {
+                            preDrawCancels.put(decor, Integer.valueOf(count + 1));
+                            return false;
+                        }
+                    }
+                    preDrawCancels.put(decor, Integer.valueOf(0));
                 }
                 return true;
             }
@@ -299,29 +389,246 @@ public final class ViewSweeper {
         }
     }
 
-    private void enforceActiveHides(Activity activity) {
-        IdentityHashMap<View, Mode> hides = activeHides.get(activity);
+    private boolean enforceActiveHides(Activity activity) {
+        IdentityHashMap<View, HideEntry> hides = activeHides.get(activity);
         if (hides == null || hides.isEmpty()) {
-            return;
+            return false;
         }
-        for (Map.Entry<View, Mode> entry : hides.entrySet()) {
+        boolean changedAttached = false;
+        for (Map.Entry<View, HideEntry> entry : hides.entrySet()) {
             View v = entry.getKey();
-            Mode mode = entry.getValue();
-            if (v == null) {
+            HideEntry he = entry.getValue();
+            if (v == null || he == null) {
                 continue;
             }
-            int targetVis = (mode == Mode.INVISIBLE) ? View.INVISIBLE : View.GONE;
-            if (v.getVisibility() != targetVis) {
-                v.setVisibility(targetVis);
+            if (enforceSingleHide(v, he.mode) && v.isAttachedToWindow()) {
+                changedAttached = true;
             }
-            if (mode == Mode.COLLAPSE_HEIGHT) {
-                ViewGroup.LayoutParams lp = v.getLayoutParams();
-                if (lp != null && lp.height != 0) {
+        }
+        return changedAttached;
+    }
+
+    private boolean enforceSingleHide(View v, Mode mode) {
+        boolean changed = false;
+        int targetVis = (mode == Mode.INVISIBLE) ? View.INVISIBLE : View.GONE;
+        if (v.getVisibility() != targetVis) {
+            v.setVisibility(targetVis);
+            changed = true;
+        }
+        if (mode == Mode.COLLAPSE_HEIGHT) {
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            if (lp != null) {
+                boolean lpChanged = false;
+                if (lp.height != 0) {
                     lp.height = 0;
+                    lpChanged = true;
+                }
+                if (lp instanceof ViewGroup.MarginLayoutParams) {
+                    ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
+                    if (mlp.topMargin != 0) {
+                        mlp.topMargin = 0;
+                        lpChanged = true;
+                    }
+                    if (mlp.bottomMargin != 0) {
+                        mlp.bottomMargin = 0;
+                        lpChanged = true;
+                    }
+                }
+                if (lpChanged) {
                     v.setLayoutParams(lp);
+                    changed = true;
                 }
             }
         }
+        return changed;
+    }
+
+    private boolean applyImmediateHide(Activity activity, View v, Mode mode, String ruleKey) {
+        if (v == null) {
+            return false;
+        }
+        boolean collapse = (mode == Mode.COLLAPSE_HEIGHT);
+        saveIfNeeded(v, true, collapse, collapse, collapse, false, false);
+        if (ruleKey != null) {
+            hiddenRuleKeys.put(v, ruleKey);
+        }
+        HideEntry entry = new HideEntry(mode, ruleKey);
+        if (activity != null) {
+            Set<View> touched = touchedByActivity.get(activity);
+            if (touched == null) {
+                touched = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+                touchedByActivity.put(activity, touched);
+            }
+            touched.add(v);
+            IdentityHashMap<View, HideEntry> hides = activeHides.get(activity);
+            if (hides == null) {
+                hides = new IdentityHashMap<View, HideEntry>();
+                activeHides.put(activity, hides);
+            }
+            hides.put(v, entry);
+        } else {
+            inflatedHidden.put(v, entry);
+        }
+        return enforceSingleHide(v, mode);
+    }
+
+    private void registerRecycler(Activity activity, ViewGroup rv) {
+        if (activity == null || rv == null) {
+            return;
+        }
+        Set<ViewGroup> set = trackedRecyclers.get(activity);
+        if (set == null) {
+            set = Collections.newSetFromMap(new WeakHashMap<ViewGroup, Boolean>());
+            trackedRecyclers.put(activity, set);
+        }
+        set.add(rv);
+    }
+
+    private boolean enforceTrackedRecyclers(Activity activity) {
+        Set<ViewGroup> recyclers = trackedRecyclers.get(activity);
+        if (recyclers == null || recyclers.isEmpty()) {
+            return false;
+        }
+        PurifyConfig cfg = PurifyConfig.shared();
+        if (!cfg.isMasterEnabled()) {
+            return false;
+        }
+        boolean hideCarousel = cfg.isEffective(PurifySpec.KEY_LIB_CAROUSEL);
+        boolean hideAct = cfg.isEffective(PurifySpec.KEY_LIB_ACT_BANNER);
+        boolean hideTags = cfg.isEffective(PurifySpec.KEY_LIB_HOT_TAGS);
+        boolean hideTips = cfg.isEffective(PurifySpec.KEY_LIB_TIPS_BUBBLE);
+        boolean hideWantLook = cfg.isEffective(PurifySpec.KEY_LIB_WANT_LOOK);
+        boolean hideFeedPromo = cfg.isEffective(PurifySpec.KEY_FEED_PROMO_CARDS);
+        boolean hideTicker = cfg.isEffective(PurifySpec.KEY_DETAIL_SUPPORTER_TICKER);
+
+        int idAdView = HostIds.id(activity, "ad_view");
+        int idActImageList = HostIds.id(activity, "actImageList");
+        int idContestsTitle = HostIds.id(activity, "contests_title");
+        int idSysTagsSec = HostIds.id(activity, "systags_layout_section");
+        int idTipsCancel = HostIds.id(activity, "tips_cancel");
+        int idHotPushTitle = HostIds.id(activity, "hot_push_title_layout");
+        int idLuckyDraw = HostIds.id(activity, "layoutLuckyDraw");
+        int idDanmaku = HostIds.id(activity, "danmuku_item");
+
+        boolean changed = false;
+        for (ViewGroup rv : recyclers) {
+            if (rv == null || !rv.isAttachedToWindow() || rv.getVisibility() != View.VISIBLE) {
+                continue;
+            }
+            int count = rv.getChildCount();
+            for (int i = 0; i < count; i++) {
+                View child = rv.getChildAt(i);
+                if (child == null || Boolean.TRUE.equals(cleanRecyclerChildren.get(child))) {
+                    continue;
+                }
+                String layout = LayoutTracker.layoutOf(child);
+                if (layout != null) {
+                    String collapseRule = PurifySpec.collapseRuleForWatchedLayout(layout);
+                    if (collapseRule != null) {
+                        if (cfg.isEffective(collapseRule)) {
+                            if (applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT, collapseRule)) {
+                                changed = true;
+                            }
+                        }
+                        continue;
+                    }
+                    if ("sf_item_recommend_hot_push".equals(layout)) {
+                        if (enforceHotPushChild(activity, child, idTipsCancel, idHotPushTitle,
+                                hideTips, hideWantLook)) {
+                            changed = true;
+                        }
+                        continue;
+                    }
+                }
+
+                // Fallback for items inflated before LayoutTracker attached or custom ViewHolders.
+                boolean hasKnownPromo = false;
+                if (idAdView != 0 && child.findViewById(idAdView) != null) {
+                    hasKnownPromo = true;
+                    if (hideCarousel && applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT,
+                            PurifySpec.KEY_LIB_CAROUSEL)) {
+                        changed = true;
+                    }
+                } else if ((idActImageList != 0 && child.findViewById(idActImageList) != null)
+                        || (idContestsTitle != 0 && child.findViewById(idContestsTitle) != null)) {
+                    hasKnownPromo = true;
+                    if (hideAct && applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT,
+                            PurifySpec.KEY_LIB_ACT_BANNER)) {
+                        changed = true;
+                    }
+                } else if (idSysTagsSec != 0 && child.findViewById(idSysTagsSec) != null) {
+                    hasKnownPromo = true;
+                    if (hideTags && applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT,
+                            PurifySpec.KEY_LIB_HOT_TAGS)) {
+                        changed = true;
+                    }
+                } else if (idLuckyDraw != 0 && child.findViewById(idLuckyDraw) != null) {
+                    hasKnownPromo = true;
+                    if (hideFeedPromo && applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT,
+                            PurifySpec.KEY_FEED_PROMO_CARDS)) {
+                        changed = true;
+                    }
+                } else if (idDanmaku != 0 && child.findViewById(idDanmaku) != null) {
+                    hasKnownPromo = true;
+                    if (hideTicker && applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT,
+                            PurifySpec.KEY_DETAIL_SUPPORTER_TICKER)) {
+                        changed = true;
+                    }
+                } else if ((idTipsCancel != 0 && child.findViewById(idTipsCancel) != null)
+                        || (idHotPushTitle != 0 && child.findViewById(idHotPushTitle) != null)) {
+                    hasKnownPromo = true;
+                    if (enforceHotPushChild(activity, child, idTipsCancel, idHotPushTitle,
+                            hideTips, hideWantLook)) {
+                        changed = true;
+                    }
+                }
+                if (!hasKnownPromo) {
+                    cleanRecyclerChildren.put(child, Boolean.TRUE);
+                }
+            }
+        }
+        return changed;
+    }
+
+    private boolean enforceHotPushChild(Activity activity, View child, int idTipsCancel,
+                                        int idHotPushTitle, boolean hideTips, boolean hideWantLook) {
+        boolean changed = false;
+        if (hideTips || hideWantLook) {
+            View tips = (idTipsCancel != 0) ? child.findViewById(idTipsCancel) : null;
+            if (tips != null) {
+                String rk = hideTips ? PurifySpec.KEY_LIB_TIPS_BUBBLE : PurifySpec.KEY_LIB_WANT_LOOK;
+                if (applyImmediateHide(activity, tips, Mode.GONE, rk)) {
+                    changed = true;
+                }
+            }
+        }
+        if (hideWantLook) {
+            View titleRow = (idHotPushTitle != 0) ? child.findViewById(idHotPushTitle) : null;
+            if (titleRow instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) titleRow;
+                for (int j = 0; j < g.getChildCount(); j++) {
+                    View c = g.getChildAt(j);
+                    if (isWantLookView(c)) {
+                        if (applyImmediateHide(activity, c, Mode.GONE, PurifySpec.KEY_LIB_WANT_LOOK)) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        return changed;
+    }
+
+    private static boolean isWantLookView(View view) {
+        if (view == null) {
+            return false;
+        }
+        String cls = view.getClass().getName();
+        if (cls.endsWith(".RecommendEntryView")) {
+            return true;
+        }
+        CharSequence desc = view.getContentDescription();
+        return desc != null && "为我推荐".equals(desc.toString().trim());
     }
 
     private void scheduleDebouncedSweep(final Activity activity) {
@@ -366,7 +673,7 @@ public final class ViewSweeper {
                     planSearchActivity(activity, decor, cfg, plan);
                 }
             }
-            applyPlan(activity, plan);
+            applyPlan(activity, plan, cfg);
         } catch (Throwable error) {
             Log.w(TAG, "View sweep failed: " + error.getClass().getSimpleName());
         }
@@ -509,7 +816,7 @@ public final class ViewSweeper {
         }
     }
 
-    private void planLibrary(final Context ctx, View libRoot, PurifyConfig cfg, final Plan plan) {
+    private void planLibrary(final Activity ctx, View libRoot, final PurifyConfig cfg, final Plan plan) {
         final boolean hideTabsAll = cfg.isEffective(PurifySpec.KEY_LIB_TABS);
         final boolean hideTabNovel = cfg.isEffective(PurifySpec.KEY_LIB_TAB_NOVEL);
         final boolean hideTabComic = cfg.isEffective(PurifySpec.KEY_LIB_TAB_COMIC);
@@ -631,48 +938,32 @@ public final class ViewSweeper {
         walkTree(libRoot, new NodeVisitor() {
             @Override
             public void visit(View view) {
+                if (view instanceof ViewGroup && view.getClass().getName().contains("RecyclerView")) {
+                    registerRecycler(ctx, (ViewGroup) view);
+                }
                 String layout = LayoutTracker.layoutOf(view);
                 if (layout != null) {
-                    if (hideCarousel && ("sf_item_recommend_ad".equals(layout)
-                            || "sf_item_album_index_ad".equals(layout)
-                            || "sf_item_short_novel_index_ad".equals(layout)
-                            || "sf_item_chatnovel_index_ad".equals(layout))) {
-                        plan.hide(view, Mode.COLLAPSE_HEIGHT);
-                        return;
-                    }
-                    if (hideAct && ("sf_item_recommend_act_saimoe_tournament".equals(layout)
-                            || "sf_item_recommend_act_push".equals(layout)
-                            || "sf_item_index_act_push".equals(layout)
-                            || "sf_item_index_album_act_push".equals(layout)
-                            || "sf_item_chatnovel_index_second_push".equals(layout)
-                            || "sf_item_short_novel_index_second_push".equals(layout)
-                            || "sf_item_recommend_contests_push".equals(layout)
-                            || "sf_item_recommend_act_broadcast_push".equals(layout))) {
-                        plan.hide(view, Mode.COLLAPSE_HEIGHT);
-                        return;
-                    }
-                    if (hideTags && "sf_item_recommend_hot_tags".equals(layout)) {
-                        plan.hide(view, Mode.COLLAPSE_HEIGHT);
+                    String collapseRule = PurifySpec.collapseRuleForWatchedLayout(layout);
+                    if (collapseRule != null && cfg.isEffective(collapseRule)) {
+                        plan.hide(view, Mode.COLLAPSE_HEIGHT, collapseRule);
                         return;
                     }
                 }
-                if (hideWantLook) {
-                    CharSequence desc = view.getContentDescription();
-                    if (desc != null && "为我推荐".equals(desc.toString().trim())) {
-                        plan.hide(view, Mode.GONE);
-                        return;
-                    }
+                if (hideWantLook && isWantLookView(view)) {
+                    plan.hide(view, Mode.GONE, PurifySpec.KEY_LIB_WANT_LOOK);
+                    return;
                 }
                 int vid = view.getId();
                 if (vid != View.NO_ID) {
                     if (hideCarousel && vid == idAdView) {
-                        plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT);
+                        plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_LIB_CAROUSEL);
                     } else if (hideAct && (vid == idActImageList || vid == idContestsTitle)) {
-                        plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT);
+                        plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_LIB_ACT_BANNER);
                     } else if (hideTags && vid == idSysTagsSec) {
-                        plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT);
-                    } else if (hideTips && vid == idTipsCancel) {
-                        plan.hide(view, Mode.GONE);
+                        plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_LIB_HOT_TAGS);
+                    } else if ((hideTips || hideWantLook) && vid == idTipsCancel) {
+                        plan.hide(view, Mode.GONE,
+                                hideTips ? PurifySpec.KEY_LIB_TIPS_BUBBLE : PurifySpec.KEY_LIB_WANT_LOOK);
                     }
                 }
             }
@@ -815,9 +1106,10 @@ public final class ViewSweeper {
         }
     }
 
-    private void planFeed(Context ctx, View feedRoot, PurifyConfig cfg, final Plan plan) {
+    private void planFeed(final Activity ctx, View feedRoot, PurifyConfig cfg, final Plan plan) {
         if (cfg.isEffective(PurifySpec.KEY_FEED_AUTHOR_REDPACKET)) {
-            plan.hide(HostIds.find(feedRoot, ctx, "imgAuthorRedPacket"), Mode.GONE);
+            plan.hide(HostIds.find(feedRoot, ctx, "imgAuthorRedPacket"), Mode.GONE,
+                    PurifySpec.KEY_FEED_AUTHOR_REDPACKET);
         }
         final boolean hidePromo = cfg.isEffective(PurifySpec.KEY_FEED_PROMO_CARDS);
         final boolean hideHotTopics = cfg.isEffective(PurifySpec.KEY_FEED_HOT_TOPICS);
@@ -829,20 +1121,23 @@ public final class ViewSweeper {
         walkTree(feedRoot, new NodeVisitor() {
             @Override
             public void visit(View view) {
+                if (view instanceof ViewGroup && view.getClass().getName().contains("RecyclerView")) {
+                    registerRecycler(ctx, (ViewGroup) view);
+                }
                 String layout = LayoutTracker.layoutOf(view);
                 if (hidePromo && ("sf_feed_lucky_draw_item".equals(layout)
                         || "sf_item_feed_big_reward".equals(layout))) {
-                    plan.hide(view, Mode.COLLAPSE_HEIGHT);
+                    plan.hide(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_FEED_PROMO_CARDS);
                     return;
                 }
                 int vid = view.getId();
                 if (vid != View.NO_ID) {
                     if (hidePromo && (vid == idBanner || vid == idBigReward)) {
-                        plan.hide(view, Mode.GONE);
+                        plan.hide(view, Mode.GONE, PurifySpec.KEY_FEED_PROMO_CARDS);
                     } else if (hidePromo && vid == idLuckyDraw) {
-                        plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT);
+                        plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_FEED_PROMO_CARDS);
                     } else if (hideHotTopics && vid == idHotTopic) {
-                        plan.hide(view, Mode.GONE);
+                        plan.hide(view, Mode.GONE, PurifySpec.KEY_FEED_HOT_TOPICS);
                     }
                 }
             }
@@ -880,13 +1175,17 @@ public final class ViewSweeper {
         walkTree(decor, new NodeVisitor() {
             @Override
             public void visit(View view) {
+                if (view instanceof ViewGroup && view.getClass().getName().contains("RecyclerView")) {
+                    registerRecycler(ctx, (ViewGroup) view);
+                }
                 String layout = LayoutTracker.layoutOf(view);
                 if (hideTicker && "sf_detail_danmaku_item_layout".equals(layout)) {
-                    plan.hide(view, Mode.COLLAPSE_HEIGHT);
+                    plan.hide(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_SUPPORTER_TICKER);
                     return;
                 }
                 if (hideTicker && view.getId() != View.NO_ID && view.getId() == idDanmaku) {
-                    plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT);
+                    plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT,
+                            PurifySpec.KEY_DETAIL_SUPPORTER_TICKER);
                     return;
                 }
                 if ((hideRewardCard || hideTicketCard) && "sf_noveldetail_base_menu_layout".equals(layout)) {
@@ -1104,48 +1403,71 @@ public final class ViewSweeper {
         walkTree(decor, new NodeVisitor() {
             @Override
             public void visit(View view) {
+                if (view instanceof ViewGroup && view.getClass().getName().contains("RecyclerView")) {
+                    registerRecycler(ctx, (ViewGroup) view);
+                }
                 String layout = LayoutTracker.layoutOf(view);
                 if (layout == null) {
                     return;
                 }
                 if (hideHotKeys && "search_hot_key_header".equals(layout)) {
-                    plan.hide(view, Mode.COLLAPSE_HEIGHT);
+                    plan.hide(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_HOT_KEYS);
                 } else if (hideHotRanks && "search_hot_word_header".equals(layout)) {
-                    plan.hide(view, Mode.COLLAPSE_HEIGHT);
+                    plan.hide(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_HOT_RANKS);
                 } else if (hideBanners && ("item_search_book_list_banner".equals(layout)
                         || "item_search_book_list_recommend".equals(layout)
                         || "item_search_book_list_hot".equals(layout)
                         || "item_search_guess_like_layout".equals(layout))) {
-                    plan.hide(view, Mode.COLLAPSE_HEIGHT);
+                    plan.hide(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_BANNERS_RECS);
                 }
             }
         });
     }
 
-    private void applyPlan(Activity activity, Plan plan) {
+    private void applyPlan(Activity activity, Plan plan, PurifyConfig cfg) {
         Set<View> previous = touchedByActivity.get(activity);
-        Set<View> nextTouched = new HashSet<View>();
+        IdentityHashMap<View, HideEntry> prevHides = activeHides.get(activity);
+        Set<View> nextTouched = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+
+        // 0. Reconcile views collapsed at inflation time before any sweep saw them:
+        // restore immediately if their rule or master switch was turned OFF.
+        if (!inflatedHidden.isEmpty()) {
+            List<View> inflatedSnapshot = new ArrayList<View>(inflatedHidden.keySet());
+            for (int i = 0; i < inflatedSnapshot.size(); i++) {
+                View v = inflatedSnapshot.get(i);
+                if (v == null) {
+                    continue;
+                }
+                HideEntry he = inflatedHidden.get(v);
+                if (he == null) {
+                    continue;
+                }
+                if (plan.hides.containsKey(v)) {
+                    inflatedHidden.remove(v);
+                    continue;
+                }
+                if (!cfg.isMasterEnabled()
+                        || (he.ruleKey != null && !cfg.isEffective(he.ruleKey))) {
+                    inflatedHidden.remove(v);
+                    restore(v);
+                }
+            }
+        }
 
         // 1. Apply hides
-        for (Map.Entry<View, Mode> entry : plan.hides.entrySet()) {
+        for (Map.Entry<View, HideEntry> entry : plan.hides.entrySet()) {
             View v = entry.getKey();
-            Mode mode = entry.getValue();
-            if (v == null) {
+            HideEntry he = entry.getValue();
+            if (v == null || he == null) {
                 continue;
             }
             nextTouched.add(v);
-            saveIfNeeded(v, true, mode == Mode.COLLAPSE_HEIGHT, false, false, false);
-            int targetVis = (mode == Mode.INVISIBLE) ? View.INVISIBLE : View.GONE;
-            if (v.getVisibility() != targetVis) {
-                v.setVisibility(targetVis);
+            boolean collapse = (he.mode == Mode.COLLAPSE_HEIGHT);
+            saveIfNeeded(v, true, collapse, collapse, collapse, false, false);
+            if (he.ruleKey != null) {
+                hiddenRuleKeys.put(v, he.ruleKey);
             }
-            if (mode == Mode.COLLAPSE_HEIGHT) {
-                ViewGroup.LayoutParams lp = v.getLayoutParams();
-                if (lp != null && lp.height != 0) {
-                    lp.height = 0;
-                    v.setLayoutParams(lp);
-                }
-            }
+            enforceSingleHide(v, he.mode);
         }
 
         // 2. Apply branded header spacers (e.g. Library header backdrop when carousel hidden)
@@ -1156,7 +1478,7 @@ public final class ViewSweeper {
                 continue;
             }
             nextTouched.add(v);
-            saveIfNeeded(v, true, true, false, true, true);
+            saveIfNeeded(v, true, true, false, false, true, true);
             if (v.getVisibility() != View.VISIBLE) {
                 v.setVisibility(View.VISIBLE);
             }
@@ -1183,7 +1505,7 @@ public final class ViewSweeper {
                 continue;
             }
             nextTouched.add(v);
-            saveIfNeeded(v, false, true, false, false, false);
+            saveIfNeeded(v, false, true, false, false, false, false);
             ViewGroup.LayoutParams lp = v.getLayoutParams();
             if (lp != null && lp.height != targetHeight) {
                 lp.height = targetHeight;
@@ -1199,7 +1521,7 @@ public final class ViewSweeper {
                 continue;
             }
             nextTouched.add(v);
-            saveIfNeeded(v, false, false, true, false, false);
+            saveIfNeeded(v, false, false, false, true, false, false);
             ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) v.getLayoutParams();
             if (mlp.bottomMargin != targetMargin) {
                 mlp.bottomMargin = targetMargin;
@@ -1207,7 +1529,9 @@ public final class ViewSweeper {
             }
         }
 
-        // 5. Restore any views previously mutated by us that are no longer in the plan
+        // 5. Restore previously mutated views no longer in the plan — EXCEPT detached/recycled
+        // RecyclerView items whose owning rule is STILL enabled, so scrolling off-screen never
+        // restores promo ViewHolders inside RecycledViewPool.
         if (previous != null) {
             for (View v : previous) {
                 if (v == null) {
@@ -1218,6 +1542,17 @@ public final class ViewSweeper {
                 boolean stillHeight = plan.heightOverrides.containsKey(v);
                 boolean stillMargin = plan.bottomMargins.containsKey(v);
                 if (!stillHidden && !stillSpacer && !stillHeight && !stillMargin) {
+                    if (!v.isAttachedToWindow() && cfg.isMasterEnabled()) {
+                        String rk = hiddenRuleKeys.get(v);
+                        if (rk != null && cfg.isEffective(rk)) {
+                            nextTouched.add(v);
+                            HideEntry prevHe = prevHides != null ? prevHides.get(v) : null;
+                            if (prevHe != null) {
+                                plan.hides.put(v, prevHe);
+                            }
+                            continue;
+                        }
+                    }
                     restore(v);
                 } else {
                     SavedState st = savedStates.get(v);
@@ -1239,11 +1574,19 @@ public final class ViewSweeper {
                         if (!stillSpacer && st.alphaSaved && v.getAlpha() != st.alpha) {
                             v.setAlpha(st.alpha);
                         }
-                        if (!stillMargin && st.marginSaved
+                        if (!stillHidden && !stillMargin
                                 && v.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
                             ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) v.getLayoutParams();
-                            if (mlp.bottomMargin != st.bottomMargin) {
+                            boolean mChanged = false;
+                            if (st.topMarginSaved && mlp.topMargin != st.topMargin) {
+                                mlp.topMargin = st.topMargin;
+                                mChanged = true;
+                            }
+                            if (st.marginSaved && mlp.bottomMargin != st.bottomMargin) {
                                 mlp.bottomMargin = st.bottomMargin;
+                                mChanged = true;
+                            }
+                            if (mChanged) {
                                 v.setLayoutParams(mlp);
                             }
                         }
@@ -1258,7 +1601,8 @@ public final class ViewSweeper {
         activeHeightOverrides.put(activity, plan.heightOverrides);
     }
 
-    private void saveIfNeeded(View v, boolean needVis, boolean needHeight, boolean needMargin,
+    private void saveIfNeeded(View v, boolean needVis, boolean needHeight,
+                              boolean needTopMargin, boolean needMargin,
                               boolean needBg, boolean needAlpha) {
         SavedState existing = savedStates.get(v);
         if (existing == null) {
@@ -1266,16 +1610,19 @@ public final class ViewSweeper {
             int vis = needVis ? v.getVisibility() : View.VISIBLE;
             boolean hSaved = needHeight && lp != null;
             int h = hSaved ? lp.height : 0;
+            boolean tmSaved = needTopMargin && lp instanceof ViewGroup.MarginLayoutParams;
+            int tm = tmSaved ? ((ViewGroup.MarginLayoutParams) lp).topMargin : 0;
             boolean mSaved = needMargin && lp instanceof ViewGroup.MarginLayoutParams;
             int m = mSaved ? ((ViewGroup.MarginLayoutParams) lp).bottomMargin : 0;
             Drawable bg = needBg ? v.getBackground() : null;
             float alpha = needAlpha ? v.getAlpha() : 1f;
             savedStates.put(v, new SavedState(
-                    needVis, vis, hSaved, h, mSaved, m, needBg, bg, needAlpha, alpha));
+                    needVis, vis, hSaved, h, tmSaved, tm, mSaved, m, needBg, bg, needAlpha, alpha));
             return;
         }
         if ((needVis && !existing.visSaved)
                 || (needHeight && !existing.heightSaved)
+                || (needTopMargin && !existing.topMarginSaved)
                 || (needMargin && !existing.marginSaved)
                 || (needBg && !existing.bgSaved)
                 || (needAlpha && !existing.alphaSaved)) {
@@ -1284,6 +1631,9 @@ public final class ViewSweeper {
             int vis = existing.visSaved ? existing.visibility : (needVis ? v.getVisibility() : View.VISIBLE);
             boolean hSaved = existing.heightSaved || (needHeight && lp != null);
             int h = existing.heightSaved ? existing.height : (hSaved ? lp.height : 0);
+            boolean tmSaved = existing.topMarginSaved || (needTopMargin && lp instanceof ViewGroup.MarginLayoutParams);
+            int tm = existing.topMarginSaved ? existing.topMargin
+                    : (tmSaved ? ((ViewGroup.MarginLayoutParams) lp).topMargin : 0);
             boolean mSaved = existing.marginSaved || (needMargin && lp instanceof ViewGroup.MarginLayoutParams);
             int m = existing.marginSaved ? existing.bottomMargin
                     : (mSaved ? ((ViewGroup.MarginLayoutParams) lp).bottomMargin : 0);
@@ -1292,11 +1642,12 @@ public final class ViewSweeper {
             boolean aSaved = existing.alphaSaved || needAlpha;
             float alpha = existing.alphaSaved ? existing.alpha : (needAlpha ? v.getAlpha() : 1f);
             savedStates.put(v, new SavedState(
-                    vSaved, vis, hSaved, h, mSaved, m, bgSaved, bg, aSaved, alpha));
+                    vSaved, vis, hSaved, h, tmSaved, tm, mSaved, m, bgSaved, bg, aSaved, alpha));
         }
     }
 
     private void restore(View v) {
+        hiddenRuleKeys.remove(v);
         SavedState st = savedStates.remove(v);
         if (st == null) {
             return;
@@ -1316,9 +1667,13 @@ public final class ViewSweeper {
             lp.height = st.height;
             lpChanged = true;
         }
-        if (st.marginSaved && lp instanceof ViewGroup.MarginLayoutParams) {
+        if (lp instanceof ViewGroup.MarginLayoutParams) {
             ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
-            if (mlp.bottomMargin != st.bottomMargin) {
+            if (st.topMarginSaved && mlp.topMargin != st.topMargin) {
+                mlp.topMargin = st.topMargin;
+                lpChanged = true;
+            }
+            if (st.marginSaved && mlp.bottomMargin != st.bottomMargin) {
                 mlp.bottomMargin = st.bottomMargin;
                 lpChanged = true;
             }

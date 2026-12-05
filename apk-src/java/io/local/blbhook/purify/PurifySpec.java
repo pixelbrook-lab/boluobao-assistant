@@ -416,6 +416,7 @@ public final class PurifySpec {
         layouts.add("sf_item_short_novel_index_second_push");
         layouts.add("sf_item_recommend_contests_push");
         layouts.add("sf_item_recommend_act_broadcast_push");
+        layouts.add("sf_item_recommend_ai_banner");
         layouts.add("sf_item_recommend_hot_tags");
         layouts.add("sf_item_recommend_hot_push");
         layouts.add("sf_noveldetail_base_menu_layout");
@@ -457,6 +458,56 @@ public final class PurifySpec {
 
     public static boolean isWatchedLayout(String entryName) {
         return entryName != null && WATCHED_LAYOUTS.contains(entryName);
+    }
+
+    /**
+     * Returns the rule key that owns collapsing an entire RecyclerView/page item layout to 0px,
+     * or {@code null} if the layout is not a whole-item collapse target.
+     */
+    public static String collapseRuleForWatchedLayout(String layoutName) {
+        if (layoutName == null || layoutName.isEmpty()) {
+            return null;
+        }
+        if ("sf_item_recommend_ad".equals(layoutName)
+                || "sf_item_album_index_ad".equals(layoutName)
+                || "sf_item_short_novel_index_ad".equals(layoutName)
+                || "sf_item_chatnovel_index_ad".equals(layoutName)) {
+            return KEY_LIB_CAROUSEL;
+        }
+        if ("sf_item_recommend_act_saimoe_tournament".equals(layoutName)
+                || "sf_item_recommend_act_push".equals(layoutName)
+                || "sf_item_index_act_push".equals(layoutName)
+                || "sf_item_index_album_act_push".equals(layoutName)
+                || "sf_item_chatnovel_index_second_push".equals(layoutName)
+                || "sf_item_short_novel_index_second_push".equals(layoutName)
+                || "sf_item_recommend_contests_push".equals(layoutName)
+                || "sf_item_recommend_act_broadcast_push".equals(layoutName)
+                || "sf_item_recommend_ai_banner".equals(layoutName)) {
+            return KEY_LIB_ACT_BANNER;
+        }
+        if ("sf_item_recommend_hot_tags".equals(layoutName)) {
+            return KEY_LIB_HOT_TAGS;
+        }
+        if ("sf_feed_lucky_draw_item".equals(layoutName)
+                || "sf_item_feed_big_reward".equals(layoutName)) {
+            return KEY_FEED_PROMO_CARDS;
+        }
+        if ("sf_detail_danmaku_item_layout".equals(layoutName)) {
+            return KEY_DETAIL_SUPPORTER_TICKER;
+        }
+        if ("search_hot_key_header".equals(layoutName)) {
+            return KEY_SEARCH_HOT_KEYS;
+        }
+        if ("search_hot_word_header".equals(layoutName)) {
+            return KEY_SEARCH_HOT_RANKS;
+        }
+        if ("item_search_book_list_banner".equals(layoutName)
+                || "item_search_book_list_recommend".equals(layoutName)
+                || "item_search_book_list_hot".equals(layoutName)
+                || "item_search_guess_like_layout".equals(layoutName)) {
+            return KEY_SEARCH_BANNERS_RECS;
+        }
+        return null;
     }
 
     public static boolean isSdkAdClass(String className) {

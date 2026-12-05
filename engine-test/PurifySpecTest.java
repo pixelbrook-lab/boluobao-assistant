@@ -46,17 +46,28 @@ public final class PurifySpecTest {
         assertRule(PurifySpec.KEY_LIB_TAB_AUDIO, PurifySpec.GROUP_LIBRARY, false);
         assertRule(PurifySpec.KEY_LIB_TAB_SHORT, PurifySpec.GROUP_LIBRARY, false);
 
-        // Verify v0.5.0 watched layouts
+        // Verify v0.5.0+ watched layouts & whole-item collapse rule mapping
         String[] watched = new String[] {
                 "layout_sign_dialog",
                 "sf_item_album_index_ad",
                 "sf_item_short_novel_index_ad",
                 "sf_item_chatnovel_index_ad",
+                "sf_item_recommend_ai_banner",
                 "blb_reader_fragment_menu_click_tips"
         };
         for (String layout : watched) {
             assertTrue(PurifySpec.isWatchedLayout(layout), "expected watched layout: " + layout);
         }
+        assertTrue(PurifySpec.KEY_LIB_CAROUSEL.equals(
+                PurifySpec.collapseRuleForWatchedLayout("sf_item_recommend_ad")), "carousel collapse map");
+        assertTrue(PurifySpec.KEY_LIB_ACT_BANNER.equals(
+                PurifySpec.collapseRuleForWatchedLayout("sf_item_recommend_act_push")), "act push collapse map");
+        assertTrue(PurifySpec.KEY_LIB_ACT_BANNER.equals(
+                PurifySpec.collapseRuleForWatchedLayout("sf_item_recommend_ai_banner")), "ai banner collapse map");
+        assertTrue(PurifySpec.KEY_LIB_HOT_TAGS.equals(
+                PurifySpec.collapseRuleForWatchedLayout("sf_item_recommend_hot_tags")), "hot tags collapse map");
+        assertTrue(PurifySpec.collapseRuleForWatchedLayout("sf_item_recommend_hot_push") == null,
+                "hot push must NOT collapse whole item");
     }
 
     private static void assertRule(String key, String groupId, boolean defaultEnabled) {

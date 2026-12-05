@@ -8,6 +8,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -39,6 +40,8 @@ public final class PopupBlocker {
     private static final String TAG = "BLBHook";
     private static final String SPLASH_ACTIVITY = "com.sf.ui.launcher.SplashSecondActivity";
     private static final String LAUNCHER_ACTIVITY = "com.sf.ui.launcher.LauncherActivity";
+    private static final String MAIN_ACTIVITY = "com.sf.ui.main.MainActivity";
+    private static final String MAIN_ACTIVITY_DY = "com.dy.sf.ui.main.MainActivity";
     private static final int MAX_DIALOG_SCAN_NODES = 200;
     private static final int MAX_SPLASH_TICKS = 35;
 
@@ -62,6 +65,8 @@ public final class PopupBlocker {
     private static final WeakHashMap<View, Boolean> SPLASH_OBSERVERS = new WeakHashMap<View, Boolean>();
     private static final WeakHashMap<View, Boolean> SIGN_DIALOG_OBSERVERS = new WeakHashMap<View, Boolean>();
     private static final WeakHashMap<Dialog, Boolean> SIGN_DIALOG_LOGGED = new WeakHashMap<Dialog, Boolean>();
+    private static volatile long lastSplashSeenUptimeMs = 0L;
+    private static boolean inSyncSplashClick = false;
 
     private static final Object GUIDE_LOCK = new Object();
     private static final WeakHashMap<View, Boolean> GUIDE_VIEWS = new WeakHashMap<View, Boolean>();
@@ -277,7 +282,15 @@ public final class PopupBlocker {
                         ensureReaderGuideIds(activity);
                         maybeFinishBlockedActivity(activity);
                         if (isSplashActivity(activity)) {
+                            if (PurifyConfig.shared().isEffective(PurifySpec.KEY_POPUP_SPLASH_SKIP)) {
+                                lastSplashSeenUptimeMs = SystemClock.uptimeMillis();
+                                suppressActivityTransition(activity, true);
+                            }
                             onSplashActivity(activity);
+                        } else if (isMainActivity(activity)
+                                && PurifyConfig.shared().isEffective(PurifySpec.KEY_POPUP_SPLASH_SKIP)
+                                && (SystemClock.uptimeMillis() - lastSplashSeenUptimeMs) < 3500L) {
+                            suppressActivityTransition(activity, false);
                         }
                     }
                 } catch (Throwable error) {
@@ -301,7 +314,13 @@ public final class PopupBlocker {
                         Activity activity = (Activity) self;
                         ensureReaderGuideIds(activity);
                         if (isSplashActivity(activity)) {
+                            if (PurifyConfig.shared().isEffective(PurifySpec.KEY_POPUP_SPLASH_SKIP)) {
+                                lastSplashSeenUptimeMs = SystemClock.uptimeMillis();
+                                suppressActivityTransition(activity, true);
+                            }
                             onSplashActivity(activity);
+                        } else if (ViewSweeper.isSupportedActivity(activity.getClass().getName())) {
+                            ViewSweeper.get().onActivityVisible(activity);
                         }
                     }
                 } catch (Throwable error) {
@@ -523,6 +542,33 @@ public final class PopupBlocker {
         return LAUNCHER_ACTIVITY.equals(name) || SPLASH_ACTIVITY.equals(name);
     }
 
+    private static boolean isMainActivity(Activity activity) {
+        if (activity == null) {
+            return false;
+        }
+        String name = activity.getClass().getName();
+        return MAIN_ACTIVITY.equals(name) || MAIN_ACTIVITY_DY.equals(name);
+    }
+
+    private static void suppressActivityTransition(Activity activity, boolean closeToo) {
+        if (activity == null) {
+            return;
+        }
+        try {
+            activity.overridePendingTransition(0, 0);
+        } catch (Throwable ignored) {
+        }
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, 0, 0);
+                if (closeToo) {
+                    activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     public static void onSplashActivity(final Activity activity) {
         if (!isSplashActivity(activity)) {
             return;
@@ -530,7 +576,14 @@ public final class PopupBlocker {
         if (!PurifyConfig.shared().isEffective(PurifySpec.KEY_POPUP_SPLASH_SKIP)) {
             return;
         }
+        lastSplashSeenUptimeMs = SystemClock.uptimeMillis();
+        suppressActivityTransition(activity, true);
         hideSplashAds(activity);
+        if (LAUNCHER_ACTIVITY.equals(activity.getClass().getName()) && hasVisibleSkipButton(activity)) {
+            if (trySyncSplashSkip(activity, -2) && activity.isFinishing()) {
+                return;
+            }
+        }
         attachSplashPreDrawEnforcer(activity);
         synchronized (SPLASH_SCHEDULED) {
             if (Boolean.TRUE.equals(SPLASH_SCHEDULED.get(activity))) {
@@ -567,7 +620,11 @@ public final class PopupBlocker {
                     }
                     hideSplashAds(host);
                     if (hasVisibleSkipButton(host)) {
-                        triggerSplashSkipAsync(host);
+                        trySyncSplashSkip(host, -1);
+                        if (host.isFinishing()) {
+                            suppressActivityTransition(host, true);
+                            return false;
+                        }
                     }
                     return true;
                 }
@@ -576,25 +633,25 @@ public final class PopupBlocker {
         }
     }
 
-    private static void triggerSplashSkipAsync(final Activity activity) {
+    private static boolean trySyncSplashSkip(final Activity activity, int tick) {
+        if (inSyncSplashClick) {
+            return false;
+        }
         long now = SystemClock.uptimeMillis();
         synchronized (SPLASH_LAST_ASYNC_CLICK) {
             Long prev = SPLASH_LAST_ASYNC_CLICK.get(activity);
             if (prev != null && now - prev.longValue() < 80L) {
-                return;
+                return false;
             }
             SPLASH_LAST_ASYNC_CLICK.put(activity, Long.valueOf(now));
         }
-        MAIN.post(new Runnable() {
-            @Override
-            public void run() {
-                if (!activity.isFinishing() && !activity.isDestroyed()
-                        && PurifyConfig.shared().isEffective(PurifySpec.KEY_POPUP_SPLASH_SKIP)) {
-                    hideSplashAds(activity);
-                    tryClickSplashSkip(activity, -1);
-                }
-            }
-        });
+        inSyncSplashClick = true;
+        try {
+            hideSplashAds(activity);
+            return tryClickSplashSkip(activity, tick);
+        } finally {
+            inSyncSplashClick = false;
+        }
     }
 
     private static void scheduleSplashSkipTick(final Activity activity, final int tick) {
@@ -618,23 +675,33 @@ public final class PopupBlocker {
                     scheduleSplashSkipTick(activity, tick + 1);
                 }
             }
-        }, tick == 0 ? 60L : 120L);
+        }, tick == 0 ? 50L : 100L);
     }
 
     private static void hideSplashAds(Activity activity) {
+        if (activity == null || !LAUNCHER_ACTIVITY.equals(activity.getClass().getName())) {
+            return;
+        }
         try {
             Window window = activity.getWindow();
             View decor = window != null ? window.getDecorView() : null;
             if (decor == null) {
                 return;
             }
-            View openImg = HostIds.find(decor, activity, "open_image_view");
-            if (openImg != null && openImg.getVisibility() == View.VISIBLE) {
-                openImg.setVisibility(View.INVISIBLE);
+            String[] invisibleIds = new String[] {"open_image_view", "layoutAdContainer", "layoutLogo"};
+            for (int i = 0; i < invisibleIds.length; i++) {
+                View v = HostIds.find(decor, activity, invisibleIds[i]);
+                if (v != null && v.getVisibility() == View.VISIBLE) {
+                    v.setVisibility(View.INVISIBLE);
+                }
             }
-            View thirdContainer = HostIds.find(decor, activity, "layoutAdContainer");
-            if (thirdContainer != null && thirdContainer.getVisibility() == View.VISIBLE) {
-                thirdContainer.setVisibility(View.INVISIBLE);
+            // Keep skip buttons VISIBLE + enabled so click listeners still fire, but invisible on screen.
+            String[] alphaSkipIds = new String[] {"tv_jump", "tv_third_ad_skip"};
+            for (int i = 0; i < alphaSkipIds.length; i++) {
+                View skip = HostIds.find(decor, activity, alphaSkipIds[i]);
+                if (skip != null && skip.getAlpha() != 0f) {
+                    skip.setAlpha(0f);
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -681,6 +748,8 @@ public final class PopupBlocker {
                         }
                     }
                     if (clicked) {
+                        lastSplashSeenUptimeMs = SystemClock.uptimeMillis();
+                        suppressActivityTransition(activity, true);
                         boolean firstLog;
                         synchronized (SPLASH_LOGGED) {
                             firstLog = !Boolean.TRUE.equals(SPLASH_LOGGED.get(activity));

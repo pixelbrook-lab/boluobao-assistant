@@ -79,22 +79,35 @@ public final class LayoutTracker {
 
     private static void recordInflated(Object result, ViewGroup root, boolean attachToRoot,
                                        int beforeCount, String layoutName) {
-        synchronized (VIEW_LAYOUTS) {
-            if (attachToRoot && root != null && beforeCount >= 0) {
-                int after = root.getChildCount();
-                if (after > beforeCount) {
-                    for (int i = beforeCount; i < after; i++) {
-                        View child = root.getChildAt(i);
-                        if (child != null) {
+        if (attachToRoot && root != null && beforeCount >= 0) {
+            int after = root.getChildCount();
+            if (after > beforeCount) {
+                for (int i = beforeCount; i < after; i++) {
+                    View child = root.getChildAt(i);
+                    if (child != null) {
+                        synchronized (VIEW_LAYOUTS) {
                             VIEW_LAYOUTS.put(child, layoutName);
                         }
+                        notifyInflatedSafe(child, layoutName);
                     }
-                    return;
                 }
+                return;
             }
-            if (result instanceof View) {
-                VIEW_LAYOUTS.put((View) result, layoutName);
+        }
+        if (result instanceof View) {
+            View view = (View) result;
+            synchronized (VIEW_LAYOUTS) {
+                VIEW_LAYOUTS.put(view, layoutName);
             }
+            notifyInflatedSafe(view, layoutName);
+        }
+    }
+
+    private static void notifyInflatedSafe(View view, String layoutName) {
+        try {
+            ViewSweeper.get().onWatchedLayoutInflated(view, layoutName);
+        } catch (Throwable ignored) {
+            // Never disturb host inflation.
         }
     }
 

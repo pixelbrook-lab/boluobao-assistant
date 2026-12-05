@@ -139,7 +139,7 @@ public final class HookEntry extends XposedModule {
         SigninService.get().initialize(app);
         BgSigninWorker.install(this, app);
         if (readyLogged.compareAndSet(false, true)) {
-            safeInfo("BLBHook 0.5.0 ready in com.sfacg");
+            safeInfo("BLBHook 0.5.1 ready in com.sfacg");
         }
     }
 
