@@ -12,6 +12,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
+import io.local.blbhook.purify.LayoutTracker;
+import io.local.blbhook.purify.PopupBlocker;
+import io.local.blbhook.purify.ViewSweeper;
 import io.local.blbhook.ui.EntryAnchor;
 import io.local.blbhook.ui.SettingsSheet;
 
@@ -19,6 +22,7 @@ public final class HookEntry extends XposedModule {
     static final String TAG = "BLBHook";
     private static final String TARGET = "com.sfacg";
     private static final String MAIN_ACTIVITY = "com.sf.ui.main.MainActivity";
+    private static final String SPLASH_ACTIVITY = "com.sf.ui.launcher.SplashSecondActivity";
 
     private final AtomicBoolean attachHooked = new AtomicBoolean(false);
     private final AtomicBoolean activityHooked = new AtomicBoolean(false);
@@ -33,8 +37,7 @@ public final class HookEntry extends XposedModule {
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
         try {
             if (!param.isSystemServer() && TARGET.equals(param.getProcessName())) {
-                installAttachHook("onModuleLoaded");
-                installActivityHooks();
+                installHooks("onModuleLoaded");
             }
         } catch (Throwable error) {
             safeError("onModuleLoaded failed", error);
@@ -45,8 +48,7 @@ public final class HookEntry extends XposedModule {
     public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
         try {
             if (TARGET.equals(param.getPackageName())) {
-                installAttachHook("onPackageLoaded");
-                installActivityHooks();
+                installHooks("onPackageLoaded");
             }
         } catch (Throwable error) {
             safeError("onPackageLoaded failed", error);
@@ -57,12 +59,18 @@ public final class HookEntry extends XposedModule {
     public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
         try {
             if (TARGET.equals(param.getPackageName())) {
-                installAttachHook("onPackageReady");
-                installActivityHooks();
+                installHooks("onPackageReady");
             }
         } catch (Throwable error) {
             safeError("onPackageReady failed", error);
         }
+    }
+
+    private void installHooks(String from) {
+        installAttachHook(from);
+        installActivityHooks();
+        LayoutTracker.install(this);
+        PopupBlocker.install(this);
     }
 
     private void installAttachHook(String from) {
@@ -79,7 +87,7 @@ public final class HookEntry extends XposedModule {
                         Application app = (Application) self;
                         hostHooks.install(app);
                         SigninService.get().initialize(app);
-                        safeInfo("BLBHook 0.3.0 ready in com.sfacg");
+                        safeInfo("BLBHook 0.4.0 ready in com.sfacg");
                     }
                 } catch (Throwable error) {
                     safeError("Application.attach observer failed", error);
@@ -100,7 +108,7 @@ public final class HookEntry extends XposedModule {
             Method postResume = Activity.class.getDeclaredMethod("onPostResume");
             hook(postResume).setId("blbhook-main-post-resume").intercept(chain -> {
                 Object result = chain.proceed();
-                observeMainActivity(chain.getThisObject(), false);
+                observeActivity(chain.getThisObject(), false);
                 return result;
             });
             Method focus = Activity.class.getDeclaredMethod("onWindowFocusChanged", boolean.class);
@@ -108,7 +116,7 @@ public final class HookEntry extends XposedModule {
                 Object result = chain.proceed();
                 Object focused = chain.getArg(0);
                 if (Boolean.TRUE.equals(focused)) {
-                    observeMainActivity(chain.getThisObject(), true);
+                    observeActivity(chain.getThisObject(), true);
                 }
                 return result;
             });
@@ -118,16 +126,27 @@ public final class HookEntry extends XposedModule {
         }
     }
 
-    private void observeMainActivity(Object self, boolean focused) {
+    private void observeActivity(Object self, boolean focused) {
         try {
-            if (self instanceof Activity && MAIN_ACTIVITY.equals(self.getClass().getName())) {
-                final Activity activity = (Activity) self;
+            if (!(self instanceof Activity)) {
+                return;
+            }
+            final Activity activity = (Activity) self;
+            String name = activity.getClass().getName();
+            if (SPLASH_ACTIVITY.equals(name)) {
+                PopupBlocker.onSplashActivity(activity);
+                return;
+            }
+            if (MAIN_ACTIVITY.equals(name)) {
                 attachEntryWhenReady(activity, 0);
                 boolean hasFocus = focused || activity.hasWindowFocus();
                 SigninService.get().onMainActivity(activity, hasFocus);
             }
+            if (ViewSweeper.isSupportedActivity(name)) {
+                ViewSweeper.get().onActivityVisible(activity);
+            }
         } catch (Throwable error) {
-            safeError("MainActivity observer failed", error);
+            safeError("Activity observer failed", error);
         }
     }
 

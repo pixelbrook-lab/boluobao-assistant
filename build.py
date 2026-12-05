@@ -85,7 +85,10 @@ def main():
 
     dex_out = BUILD / "dex"
     dex_out.mkdir(parents=True)
-    class_files = [str(p) for p in classes_dir.rglob("*.class")]
+    classes_jar = BUILD / "classes.jar"
+    with zipfile.ZipFile(classes_jar, "w", compression=zipfile.ZIP_STORED) as z:
+        for p in sorted(classes_dir.rglob("*.class")):
+            z.write(p, p.relative_to(classes_dir).as_posix())
     run([
         D8,
         "--min-api", "26",
@@ -93,7 +96,8 @@ def main():
         "--classpath", str(LIBS / "libxposed-api-102.jar"),
         "--classpath", str(LIBS / "libxposed-interface-102.jar"),
         "--output", str(dex_out),
-    ] + class_files)
+        str(classes_jar),
+    ])
 
     unaligned_apk = BUILD / "unaligned.apk"
     shutil.copy2(unsigned_res_apk, unaligned_apk)

@@ -3,6 +3,7 @@ package io.local.blbhook.ui;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.DialogInterface;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Typeface;
@@ -21,6 +22,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.CompoundButton;
 import android.widget.FrameLayout;
@@ -30,34 +32,51 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 
-import android.content.res.ColorStateList;
-
 import java.lang.ref.WeakReference;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.WeakHashMap;
 
+import io.local.blbhook.purify.PopupBlocker;
+import io.local.blbhook.purify.PurifySpec;
+
 /**
- * Bottom-sheet settings dialog owned by the host {@link Activity}. All views are built in code.
- * One live sheet per activity. Call {@link #show}, {@link #renderShowing}, and {@link #dismissAll}
- * from the main thread; other threads are posted across.
+ * Bottom-sheet settings dialog owned by the host {@link Activity}. All views are built in code
+ * using {@link HostTheme} so the sheet seamlessly follows Boluobao's light/dark palette.
  */
 public final class SettingsSheet {
-    public static final String MODULE_VERSION = "0.3.0";
+    public static final String MODULE_VERSION = "0.4.0";
     public static final String HOST_VERSION = "5.2.96";
 
     private static final String TAG = "BLBHook";
     private static final int DISABLED_BUTTON = 0xFFCCCCCC;
     private static final int DISABLED_TEXT = 0xFF666666;
 
-    /**
-     * Values are weak so a dismissed sheet does not pin its activity through the map.
-     * The sheet still points at the activity while the dialog window is showing.
-     */
     private static final WeakHashMap<Activity, WeakReference<SettingsSheet>> LIVE =
             new WeakHashMap<Activity, WeakReference<SettingsSheet>>();
+
+    private static final class GroupHolder {
+        final PurifySpec.Group group;
+        final View card;
+        final TextView badgeView;
+        final TextView chevronView;
+        final LinearLayout bodyView;
+        boolean expanded;
+
+        GroupHolder(PurifySpec.Group group, View card, TextView badgeView,
+                    TextView chevronView, LinearLayout bodyView) {
+            this.group = group;
+            this.card = card;
+            this.badgeView = badgeView;
+            this.chevronView = chevronView;
+            this.bodyView = bodyView;
+        }
+    }
 
     private final Activity activity;
     private final HostTheme theme;
@@ -71,6 +90,12 @@ public final class SettingsSheet {
     private final ProgressBar progress;
     private final Switch autoSwitch;
     private final Switch claimSwitch;
+    private final Switch purifyMasterSwitch;
+    private TextView purifySummaryView;
+    private TextView resetPurifyBtn;
+    private final LinearLayout groupsContainer;
+    private final List<GroupHolder> groupHolders = new ArrayList<GroupHolder>();
+    private final Map<String, Switch> ruleSwitches = new HashMap<String, Switch>();
     private final View aboutRow;
 
     private Bridge bridge;
@@ -103,6 +128,7 @@ public final class SettingsSheet {
                 return super.onKeyUp(keyCode, event);
             }
         };
+        PopupBlocker.allowDialog(dialog);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setCancelable(true);
         dialog.setCanceledOnTouchOutside(false);
@@ -113,6 +139,20 @@ public final class SettingsSheet {
             @Override
             public void onClick(View v) {
                 dismissAnimated();
+            }
+        });
+        scrim.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            @SuppressWarnings("deprecation")
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                int bottom = 0;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    bottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
+                } else {
+                    bottom = insets.getSystemWindowInsetBottom();
+                }
+                sheet.setPadding(0, 0, 0, bottom);
+                return insets;
             }
         });
 
@@ -126,7 +166,7 @@ public final class SettingsSheet {
         ScrollView scroll = new ScrollView(activity) {
             @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-                int max = (int) (getResources().getDisplayMetrics().heightPixels * 0.88f);
+                int max = (int) (getResources().getDisplayMetrics().heightPixels * 0.86f);
                 super.onMeasure(widthMeasureSpec,
                         View.MeasureSpec.makeMeasureSpec(max, View.MeasureSpec.AT_MOST));
             }
@@ -137,18 +177,20 @@ public final class SettingsSheet {
 
         LinearLayout column = new LinearLayout(activity);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(0, theme.dp(8), 0, theme.dp(12));
+        column.setPadding(0, theme.dp(4), 0, theme.dp(16));
         scroll.addView(column, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         sheet.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // Subtle drag handle pill at top of sheet
+        column.addView(buildHandle());
         column.addView(buildHeader());
-        column.addView(spacer(theme.dp(16)));
+        column.addView(spacer(theme.dp(12)));
 
         statusCard = buildStatusCard();
         column.addView(statusCard, inset(ViewGroup.LayoutParams.WRAP_CONTENT));
-        column.addView(spacer(theme.dp(16)));
+        column.addView(spacer(theme.dp(12)));
 
         LinearLayout action = new LinearLayout(activity);
         action.setOrientation(LinearLayout.VERTICAL);
@@ -161,17 +203,36 @@ public final class SettingsSheet {
         action.addView(signButton, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(44)));
         column.addView(action, inset(ViewGroup.LayoutParams.WRAP_CONTENT));
-        column.addView(spacer(theme.dp(16)));
+        column.addView(spacer(theme.dp(14)));
 
-        LinearLayout switches = new LinearLayout(activity);
-        switches.setOrientation(LinearLayout.VERTICAL);
-        switches.setBackground(rounded(theme.cardBackground, theme.radiusCard));
-        clipRound(switches, theme.radiusCard);
-        autoSwitch = addSwitchRow(switches, "自动签到", "打开菠萝包时自动完成每日签到");
-        switches.addView(hairline());
-        claimSwitch = addSwitchRow(switches, "自动领取连续签到奖励", "签到后领取已达标的连签奖励");
-        column.addView(switches, inset(ViewGroup.LayoutParams.WRAP_CONTENT));
-        column.addView(spacer(theme.dp(16)));
+        LinearLayout signinSwitches = new LinearLayout(activity);
+        signinSwitches.setOrientation(LinearLayout.VERTICAL);
+        signinSwitches.setBackground(rounded(theme.cardBackground, theme.radiusCard));
+        clipRound(signinSwitches, theme.radiusCard);
+        autoSwitch = addSwitchRow(signinSwitches, "自动签到", "打开菠萝包时自动完成每日签到", 15f);
+        signinSwitches.addView(hairline());
+        claimSwitch = addSwitchRow(signinSwitches, "自动领取连续签到奖励", "签到后领取已达标的连签奖励", 15f);
+        column.addView(signinSwitches, inset(ViewGroup.LayoutParams.WRAP_CONTENT));
+        column.addView(spacer(theme.dp(18)));
+
+        // Purification section header
+        column.addView(buildPurifyHeader(), inset(ViewGroup.LayoutParams.WRAP_CONTENT));
+        column.addView(spacer(theme.dp(8)));
+
+        LinearLayout masterCard = new LinearLayout(activity);
+        masterCard.setOrientation(LinearLayout.VERTICAL);
+        masterCard.setBackground(rounded(theme.cardBackground, theme.radiusCard));
+        clipRound(masterCard, theme.radiusCard);
+        purifyMasterSwitch = addSwitchRow(masterCard, "界面净化总开关",
+                "总闸开关，关闭后立即恢复全部原界面控件", 15f);
+        column.addView(masterCard, inset(ViewGroup.LayoutParams.WRAP_CONTENT));
+        column.addView(spacer(theme.dp(10)));
+
+        groupsContainer = new LinearLayout(activity);
+        groupsContainer.setOrientation(LinearLayout.VERTICAL);
+        buildPurifyGroups(groupsContainer);
+        column.addView(groupsContainer, inset(ViewGroup.LayoutParams.WRAP_CONTENT));
+        column.addView(spacer(theme.dp(14)));
 
         aboutRow = buildAbout();
         column.addView(aboutRow, inset(ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -201,7 +262,6 @@ public final class SettingsSheet {
         }
     }
 
-    /** Shows or refreshes the sheet for this activity. */
     public static void show(final Activity activity, final Bridge bridge) {
         if (activity == null || bridge == null) {
             return;
@@ -237,7 +297,6 @@ public final class SettingsSheet {
         }
     }
 
-    /** Re-reads bridge state into the sheet when it is showing. */
     public static void renderShowing(final Activity activity, final Bridge bridge) {
         if (activity == null || bridge == null) {
             return;
@@ -262,7 +321,6 @@ public final class SettingsSheet {
         return sheet != null && sheet.dialog.isShowing() && !sheet.dismissing;
     }
 
-    /** Immediate close for one activity. Used from host lifecycle cleanup. */
     public static void dismiss(final Activity activity) {
         if (activity == null) {
             return;
@@ -305,7 +363,6 @@ public final class SettingsSheet {
         }
     }
 
-    /** Re-reads snapshot, busy flag, and switch values from {@code next}. */
     public void render(final Bridge next) {
         if (next == null || dismissing) {
             return;
@@ -330,7 +387,6 @@ public final class SettingsSheet {
         bindSwitches(next);
     }
 
-    /** Animated close used by the close button, scrim, and back. */
     public void dismiss() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             activity.runOnUiThread(new Runnable() {
@@ -349,6 +405,7 @@ public final class SettingsSheet {
         sheet.setTranslationY(activity.getResources().getDisplayMetrics().heightPixels);
         dialog.show();
         configureWindow();
+        sheet.requestApplyInsets();
         sheet.post(new Runnable() {
             @Override
             public void run() {
@@ -386,7 +443,6 @@ public final class SettingsSheet {
                     }
                 })
                 .start();
-        // If the view is detached before the animator ends, still release the window.
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
             @Override
             public void run() {
@@ -401,7 +457,6 @@ public final class SettingsSheet {
         try {
             sheet.animate().cancel();
         } catch (RuntimeException ignored) {
-            // Animator can throw if the view was never attached.
         }
         closeDialog();
     }
@@ -412,7 +467,6 @@ public final class SettingsSheet {
                 dialog.dismiss();
             }
         } catch (RuntimeException ignored) {
-            // The host activity may already have dropped its window token.
         }
     }
 
@@ -425,11 +479,10 @@ public final class SettingsSheet {
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         window.setGravity(Gravity.BOTTOM);
-        // The scrim view supplies the dim. A window dim on top of it would double-darken.
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         window.setStatusBarColor(Color.TRANSPARENT);
-        window.setNavigationBarColor(theme.pageBackground);
+        window.setNavigationBarColor(Color.TRANSPARENT);
         window.setDimAmount(0f);
         WindowManager.LayoutParams attrs = window.getAttributes();
         attrs.width = ViewGroup.LayoutParams.MATCH_PARENT;
@@ -437,12 +490,23 @@ public final class SettingsSheet {
         attrs.gravity = Gravity.BOTTOM;
         attrs.windowAnimations = 0;
         attrs.dimAmount = 0f;
+        if (Build.VERSION.SDK_INT >= 28) {
+            attrs.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
         window.setAttributes(attrs);
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
+        } else {
+            View decor = window.getDecorView();
+            decor.setSystemUiVisibility(decor.getSystemUiVisibility()
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             clearBarContrast(window);
         }
-        // Default decor fitting keeps the sheet above the navigation bar.
-        sheet.setFitsSystemWindows(true);
         applyLightBars(window);
     }
 
@@ -487,13 +551,23 @@ public final class SettingsSheet {
                 });
     }
 
+    private View buildHandle() {
+        LinearLayout wrap = new LinearLayout(activity);
+        wrap.setGravity(Gravity.CENTER_HORIZONTAL);
+        wrap.setPadding(0, theme.dp(8), 0, theme.dp(2));
+        View pill = new View(activity);
+        pill.setBackground(rounded(theme.night ? 0xFF4D4D4D : 0xFFD4D4D4, theme.dp(2)));
+        wrap.addView(pill, new LinearLayout.LayoutParams(theme.dp(36), theme.dp(4)));
+        return wrap;
+    }
+
     private View buildHeader() {
         LinearLayout header = new LinearLayout(activity);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         int pad = theme.dp(16);
-        header.setPadding(pad, theme.dp(8), theme.dp(8), 0);
-        header.setMinimumHeight(theme.dp(56));
+        header.setPadding(pad, theme.dp(4), theme.dp(8), 0);
+        header.setMinimumHeight(theme.dp(48));
 
         LinearLayout titles = new LinearLayout(activity);
         titles.setOrientation(LinearLayout.VERTICAL);
@@ -501,11 +575,10 @@ public final class SettingsSheet {
         TextView subtitle = label("菠萝包轻小说增强 · v" + MODULE_VERSION, 12f, theme.textSecondary, false);
         LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        subtitleLp.topMargin = theme.dp(4);
+        subtitleLp.topMargin = theme.dp(2);
         titles.addView(title);
         titles.addView(subtitle, subtitleLp);
-        LinearLayout.LayoutParams titlesLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        header.addView(titles, titlesLp);
+        header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView close = label("✕", 18f, theme.textSecondary, false);
         close.setGravity(Gravity.CENTER);
@@ -542,7 +615,7 @@ public final class SettingsSheet {
         streak.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams streakLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        streakLp.topMargin = theme.dp(8);
+        streakLp.topMargin = theme.dp(6);
         TextView prefix = label("连续签到 ", 13f, theme.textSecondary, false);
         streakNumber = label("0", 16f, theme.textSecondary, false);
         if (theme.numberFace != null) {
@@ -564,6 +637,178 @@ public final class SettingsSheet {
         return card;
     }
 
+    private View buildPurifyHeader() {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout left = new LinearLayout(activity);
+        left.setOrientation(LinearLayout.VERTICAL);
+        TextView title = label("界面净化与弹窗拦截", 15f, theme.textPrimary, true);
+        purifySummaryView = label("", 12f, theme.textSecondary, false);
+        LinearLayout.LayoutParams sumLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sumLp.topMargin = theme.dp(2);
+        left.addView(title);
+        left.addView(purifySummaryView, sumLp);
+        row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        resetPurifyBtn = label("恢复默认", 12f, theme.brand, true);
+        resetPurifyBtn.setPadding(theme.dp(12), theme.dp(6), theme.dp(12), theme.dp(6));
+        resetPurifyBtn.setBackground(rounded(theme.paleAccent, theme.dp(14)));
+        resetPurifyBtn.setClickable(true);
+        row.addView(resetPurifyBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    private void buildPurifyGroups(LinearLayout container) {
+        List<PurifySpec.Group> groups = PurifySpec.groups();
+        for (int i = 0; i < groups.size(); i++) {
+            final PurifySpec.Group group = groups.get(i);
+            final List<PurifySpec.Rule> rules = PurifySpec.rulesInGroup(group.id);
+
+            LinearLayout card = new LinearLayout(activity);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackground(rounded(theme.cardBackground, theme.radiusCard));
+            clipRound(card, theme.radiusCard);
+
+            // Header row
+            LinearLayout header = new LinearLayout(activity);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            header.setMinimumHeight(theme.dp(54));
+            header.setPadding(theme.dp(16), theme.dp(10), theme.dp(14), theme.dp(10));
+            header.setClickable(true);
+            header.setForeground(ripple(0x22FF403A, theme.radiusCard));
+
+            LinearLayout texts = new LinearLayout(activity);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            TextView gTitle = label(group.title, 15f, theme.textPrimary, true);
+            TextView gSub = label(group.subtitle, 12f, theme.textSecondary, false);
+            gSub.setMaxLines(2);
+            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            subLp.topMargin = theme.dp(2);
+            texts.addView(gTitle);
+            texts.addView(gSub, subLp);
+            header.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView badge = label("0/" + rules.size(), 12f, theme.brand, true);
+            badge.setPadding(theme.dp(8), theme.dp(3), theme.dp(8), theme.dp(3));
+            badge.setBackground(rounded(theme.paleAccent, theme.dp(10)));
+            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            badgeLp.leftMargin = theme.dp(8);
+            badgeLp.rightMargin = theme.dp(8);
+            header.addView(badge, badgeLp);
+
+            TextView chevron = label("▸", 15f, theme.textSecondary, false);
+            header.addView(chevron, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            card.addView(header, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            // Expandable body
+            LinearLayout body = new LinearLayout(activity);
+            body.setOrientation(LinearLayout.VERTICAL);
+            body.setVisibility(View.GONE);
+
+            body.addView(hairline());
+            body.addView(buildGroupBatchRow(group.id));
+
+            for (int r = 0; r < rules.size(); r++) {
+                final PurifySpec.Rule rule = rules.get(r);
+                body.addView(hairline());
+                Switch sw = addSwitchRow(body, rule.title, rule.subtitle, 14f);
+                ruleSwitches.put(rule.key, sw);
+                sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                        if (suppressSwitch) {
+                            return;
+                        }
+                        Bridge current = bridge;
+                        if (current == null) {
+                            return;
+                        }
+                        try {
+                            current.setPurifyRuleEnabled(rule.key, isChecked);
+                            refreshPurifyBadges(current);
+                        } catch (RuntimeException ex) {
+                            Log.w(TAG, "setPurifyRuleEnabled failed", ex);
+                            suppressSwitch = true;
+                            buttonView.setChecked(!isChecked);
+                            suppressSwitch = false;
+                        }
+                    }
+                });
+            }
+
+            card.addView(body, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            final GroupHolder holder = new GroupHolder(group, card, badge, chevron, body);
+            groupHolders.add(holder);
+            header.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    holder.expanded = !holder.expanded;
+                    holder.bodyView.setVisibility(holder.expanded ? View.VISIBLE : View.GONE);
+                    holder.chevronView.setText(holder.expanded ? "▾" : "▸");
+                }
+            });
+
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) {
+                cardLp.topMargin = theme.dp(8);
+            }
+            container.addView(card, cardLp);
+        }
+    }
+
+    private View buildGroupBatchRow(final String groupId) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        row.setPadding(theme.dp(16), theme.dp(6), theme.dp(14), theme.dp(6));
+
+        TextView hint = label("实时生效，关闭即可恢复", 11f, theme.hint, false);
+        row.addView(hint, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView enableAll = label("本页全开", 12f, theme.brand, false);
+        enableAll.setPadding(theme.dp(10), theme.dp(4), theme.dp(10), theme.dp(4));
+        enableAll.setClickable(true);
+        enableAll.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Bridge current = bridge;
+                if (current != null) {
+                    current.setPurifyGroupEnabled(groupId, true);
+                    bindPurifySwitches(current);
+                }
+            }
+        });
+        row.addView(enableAll);
+
+        TextView disableAll = label("本页全关", 12f, theme.textSecondary, false);
+        disableAll.setPadding(theme.dp(10), theme.dp(4), theme.dp(6), theme.dp(4));
+        disableAll.setClickable(true);
+        disableAll.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Bridge current = bridge;
+                if (current != null) {
+                    current.setPurifyGroupEnabled(groupId, false);
+                    bindPurifySwitches(current);
+                }
+            }
+        });
+        row.addView(disableAll);
+        return row;
+    }
+
     private ProgressBar buildProgress() {
         ProgressBar bar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
         bar.setIndeterminate(true);
@@ -580,17 +825,17 @@ public final class SettingsSheet {
         return button;
     }
 
-    private Switch addSwitchRow(LinearLayout parent, String title, String subtitle) {
+    private Switch addSwitchRow(LinearLayout parent, String title, String subtitle, float titleSp) {
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(theme.dp(56));
+        row.setMinimumHeight(theme.dp(52));
         int pad = theme.dp(16);
         row.setPadding(pad, theme.dp(8), theme.dp(12), theme.dp(8));
 
         LinearLayout texts = new LinearLayout(activity);
         texts.setOrientation(LinearLayout.VERTICAL);
-        TextView titleView = label(title, 15f, theme.textPrimary, false);
+        TextView titleView = label(title, titleSp, theme.textPrimary, false);
         TextView subtitleView = label(subtitle, 12f, theme.textSecondary, false);
         subtitleView.setMaxLines(2);
         LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(
@@ -621,13 +866,13 @@ public final class SettingsSheet {
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
         int pad = theme.dp(16);
-        card.setPadding(pad, theme.dp(14), pad, theme.dp(14));
+        card.setPadding(pad, theme.dp(12), pad, theme.dp(12));
         card.setBackground(rounded(theme.cardBackground, theme.radiusCard));
         clipRound(card, theme.radiusCard);
-        card.setMinimumHeight(theme.dp(56));
+        card.setMinimumHeight(theme.dp(52));
 
-        TextView title = label("模块 v" + MODULE_VERSION + " · 宿主 " + HOST_VERSION, 14f, theme.textPrimary, false);
-        TextView privacy = label("仅在本机运行，不上传任何数据", 12f, theme.hint, false);
+        TextView title = label("模块 v" + MODULE_VERSION + " · 宿主 " + HOST_VERSION, 13f, theme.textPrimary, false);
+        TextView privacy = label("仅在本机运行，不上传任何数据 · 备用入口：长按书架标题", 11f, theme.hint, false);
         LinearLayout.LayoutParams privacyLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         privacyLp.topMargin = theme.dp(4);
@@ -690,13 +935,45 @@ public final class SettingsSheet {
                 }
             }
         });
+        purifyMasterSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton button, boolean isChecked) {
+                if (suppressSwitch) {
+                    return;
+                }
+                Bridge current = bridge;
+                if (current == null) {
+                    return;
+                }
+                try {
+                    current.setPurifyMasterEnabled(isChecked);
+                    refreshPurifyBadges(current);
+                } catch (RuntimeException ex) {
+                    Log.w(TAG, "setPurifyMasterEnabled failed", ex);
+                    suppressSwitch = true;
+                    button.setChecked(!isChecked);
+                    suppressSwitch = false;
+                }
+            }
+        });
+        resetPurifyBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Bridge current = bridge;
+                if (current != null) {
+                    current.resetPurifyDefaults();
+                    bindPurifySwitches(current);
+                    Toasts.show(activity, "已恢复默认净化配置");
+                }
+            }
+        });
         aboutRow.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 aboutTaps++;
                 if (aboutTaps >= 5) {
                     aboutTaps = 0;
-                    Toasts.show(activity, "已解锁：无隐藏功能 (v" + MODULE_VERSION + ")");
+                    Toasts.show(activity, "BLBHook v" + MODULE_VERSION + " · " + PurifySpec.rules().size() + " 项净化开关");
                 }
             }
         });
@@ -804,6 +1081,53 @@ public final class SettingsSheet {
         } finally {
             suppressSwitch = false;
         }
+        bindPurifySwitches(source);
+    }
+
+    private void bindPurifySwitches(Bridge source) {
+        suppressSwitch = true;
+        try {
+            purifyMasterSwitch.setChecked(source.isPurifyMasterEnabled());
+            for (Map.Entry<String, Switch> entry : ruleSwitches.entrySet()) {
+                entry.getValue().setChecked(source.isPurifyRuleEnabled(entry.getKey()));
+            }
+        } catch (RuntimeException ex) {
+            Log.w(TAG, "bindPurifySwitches failed", ex);
+        } finally {
+            suppressSwitch = false;
+        }
+        refreshPurifyBadges(source);
+    }
+
+    private void refreshPurifyBadges(Bridge source) {
+        boolean master = source.isPurifyMasterEnabled();
+        groupsContainer.setAlpha(master ? 1f : 0.55f);
+        int totalEnabled = 0;
+        int totalRules = PurifySpec.rules().size();
+        for (int i = 0; i < groupHolders.size(); i++) {
+            GroupHolder holder = groupHolders.get(i);
+            List<PurifySpec.Rule> rules = PurifySpec.rulesInGroup(holder.group.id);
+            int enabled = 0;
+            for (int r = 0; r < rules.size(); r++) {
+                if (source.isPurifyRuleEnabled(rules.get(r).key)) {
+                    enabled++;
+                }
+            }
+            totalEnabled += enabled;
+            holder.badgeView.setText(enabled + "/" + rules.size());
+            if (master && enabled > 0) {
+                holder.badgeView.setTextColor(theme.brand);
+                holder.badgeView.setBackground(rounded(theme.paleAccent, theme.dp(10)));
+            } else {
+                holder.badgeView.setTextColor(theme.textSecondary);
+                holder.badgeView.setBackground(rounded(theme.night ? 0xFF3A3A3A : 0xFFEEEEEE, theme.dp(10)));
+            }
+        }
+        if (master) {
+            purifySummaryView.setText("已开启 " + totalEnabled + "/" + totalRules + " 项 · 点击下方分组展开");
+        } else {
+            purifySummaryView.setText("总开关已关闭（所有净化已暂停）");
+        }
     }
 
     private boolean isBusy(Bridge source) {
@@ -829,17 +1153,61 @@ public final class SettingsSheet {
         }
     }
 
+    static String formatOutcome(String outcome) {
+        if (outcome == null || outcome.isEmpty()) {
+            return "";
+        }
+        if ("SUCCESS".equals(outcome)) {
+            return "签到成功";
+        }
+        if ("ALREADY_SIGNED".equals(outcome)) {
+            return "今日已签到";
+        }
+        if ("MAINTENANCE".equals(outcome)) {
+            return "维护时段跳过";
+        }
+        if ("SESSION_INVALID".equals(outcome)) {
+            return "登录失效";
+        }
+        if ("DEVICE_UNREGISTERED".equals(outcome)) {
+            return "设备未注册";
+        }
+        if ("VERSION_BLOCKED".equals(outcome)) {
+            return "版本受限";
+        }
+        if ("RISK_CONTROL".equals(outcome)) {
+            return "触发风控";
+        }
+        if ("NETWORK_ERROR".equals(outcome)) {
+            return "网络异常";
+        }
+        if ("HTTP_ERROR".equals(outcome)) {
+            return "接口异常";
+        }
+        if ("BUSINESS_ERROR".equals(outcome)) {
+            return "状态异常";
+        }
+        if ("REFRESHED".equals(outcome)) {
+            return "已同步";
+        }
+        return outcome;
+    }
+
     private static String lastLine(StatusSnapshot snap) {
         StringBuilder line = new StringBuilder();
-        if (snap.lastOutcome != null && snap.lastOutcome.length() > 0) {
-            line.append(snap.lastOutcome);
+        String label = formatOutcome(snap.lastOutcome);
+        String msg = snap.lastMessage == null ? "" : snap.lastMessage.trim();
+        if ("Request succeeded".equalsIgnoreCase(msg) || "OK".equalsIgnoreCase(msg)) {
+            msg = "";
         }
-        if (snap.lastMessage != null && snap.lastMessage.length() > 0
-                && !snap.lastMessage.equals(snap.lastOutcome)) {
+        if (!label.isEmpty() && !label.equals(msg)) {
+            line.append(label);
+        }
+        if (!msg.isEmpty()) {
             if (line.length() > 0) {
                 line.append(" · ");
             }
-            line.append(snap.lastMessage);
+            line.append(msg);
         }
         if (snap.lastUpdateTime > 0L) {
             if (line.length() > 0) {
@@ -858,7 +1226,12 @@ public final class SettingsSheet {
         signButton.setOnClickListener(null);
         autoSwitch.setOnCheckedChangeListener(null);
         claimSwitch.setOnCheckedChangeListener(null);
+        purifyMasterSwitch.setOnCheckedChangeListener(null);
+        resetPurifyBtn.setOnClickListener(null);
         aboutRow.setOnClickListener(null);
+        for (Switch sw : ruleSwitches.values()) {
+            sw.setOnCheckedChangeListener(null);
+        }
     }
 
     private void tintSwitch(Switch toggle) {
@@ -883,7 +1256,6 @@ public final class SettingsSheet {
             return grey;
         }
         GradientDrawable fill = new GradientDrawable();
-        // Host shape_sign_in_bg uses angle 135, which maps to BR_TL.
         fill.setOrientation(GradientDrawable.Orientation.BR_TL);
         fill.setColors(new int[] {theme.gradientStart, theme.gradientEnd});
         fill.setCornerRadius(radius);
@@ -967,7 +1339,6 @@ public final class SettingsSheet {
         });
     }
 
-    /** Rounds the top only: the extra height pushes the bottom corners outside the clip. */
     private static void clipTop(View view, final float radius) {
         view.setClipToOutline(true);
         view.setOutlineProvider(new ViewOutlineProvider() {

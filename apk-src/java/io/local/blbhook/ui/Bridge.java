@@ -15,6 +15,18 @@ public interface Bridge {
 
     void setClaimRewardsEnabled(boolean v);
 
+    boolean isPurifyMasterEnabled();
+
+    void setPurifyMasterEnabled(boolean v);
+
+    boolean isPurifyRuleEnabled(String key);
+
+    void setPurifyRuleEnabled(String key, boolean v);
+
+    void setPurifyGroupEnabled(String groupId, boolean v);
+
+    void resetPurifyDefaults();
+
     boolean isBusy();
 
     StatusSnapshot snapshot();

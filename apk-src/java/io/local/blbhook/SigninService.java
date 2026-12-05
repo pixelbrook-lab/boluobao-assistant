@@ -12,6 +12,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import io.local.blbhook.purify.PurifyConfig;
+import io.local.blbhook.purify.ViewSweeper;
 import io.local.blbhook.sfacg.HostTransport;
 import io.local.blbhook.sfacg.SfClient;
 import io.local.blbhook.sfacg.SigninEngine;
@@ -21,7 +23,7 @@ import io.local.blbhook.ui.Toasts;
 
 public final class SigninService implements Bridge {
     private static final String TAG = "BLBHook";
-    private static final boolean DEBUG_DEFAULT = true;
+    private static final boolean DEBUG_DEFAULT = false;
     private static final SigninService INSTANCE = new SigninService();
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor(new ThreadFactory() {
@@ -116,6 +118,40 @@ public final class SigninService implements Bridge {
     @Override
     public void setClaimRewardsEnabled(boolean value) {
         Prefs.putBoolean(Prefs.CLAIM_REWARDS, value);
+    }
+
+    @Override
+    public boolean isPurifyMasterEnabled() {
+        return PurifyConfig.shared().isMasterEnabled();
+    }
+
+    @Override
+    public void setPurifyMasterEnabled(boolean value) {
+        PurifyConfig.shared().setMasterEnabled(value);
+        ViewSweeper.get().reapplyActive();
+    }
+
+    @Override
+    public boolean isPurifyRuleEnabled(String key) {
+        return PurifyConfig.shared().isRuleEnabled(key);
+    }
+
+    @Override
+    public void setPurifyRuleEnabled(String key, boolean value) {
+        PurifyConfig.shared().setRuleEnabled(key, value);
+        ViewSweeper.get().reapplyActive();
+    }
+
+    @Override
+    public void setPurifyGroupEnabled(String groupId, boolean value) {
+        PurifyConfig.shared().setGroupEnabled(groupId, value);
+        ViewSweeper.get().reapplyActive();
+    }
+
+    @Override
+    public void resetPurifyDefaults() {
+        PurifyConfig.shared().resetDefaults();
+        ViewSweeper.get().reapplyActive();
     }
 
     @Override
@@ -268,10 +304,15 @@ public final class SigninService implements Bridge {
                 return;
             }
             SigninEngine.SignResult result = engine.signin();
-            recordResult(result.outcome(), result.message());
+            recordResult(result.outcome(), result.outcome() == SigninEngine.Outcome.SUCCESS
+                    ? "已自动完成签到" : result.message());
             if (result.outcome() == SigninEngine.Outcome.SUCCESS) {
                 Prefs.putString(Prefs.SIGNED_DATE, today);
                 Prefs.putBoolean(Prefs.SIGNED_TODAY, true);
+                if (status.totalContinueDays() != null) {
+                    Prefs.putInt(Prefs.CONTINUE_DAYS,
+                            (int) Math.min(status.totalContinueDays() + 1L, Integer.MAX_VALUE));
+                }
             }
             toast(automaticMessage(result, status.totalContinueDays()));
             info("Automatic sign-in: " + result.outcome() + " http=" + result.httpCode()
@@ -310,6 +351,13 @@ public final class SigninService implements Bridge {
         Long days = status.totalContinueDays();
         Prefs.putInt(Prefs.CONTINUE_DAYS, days == null ? 0 : (int) Math.min(days, Integer.MAX_VALUE));
         Prefs.putLong(Prefs.LAST_UPDATE_TIME, System.currentTimeMillis());
+        if (status.signedTodayKnown()) {
+            String prevOutcome = Prefs.getString(Prefs.LAST_OUTCOME, "");
+            if (!"SUCCESS".equals(prevOutcome) && !"ALREADY_SIGNED".equals(prevOutcome)) {
+                Prefs.putString(Prefs.LAST_OUTCOME, status.signedToday() ? "ALREADY_SIGNED" : "REFRESHED");
+                Prefs.putString(Prefs.LAST_MESSAGE, status.signedToday() ? "今日已完成签到" : "状态已同步");
+            }
+        }
         info("Status: today=" + status.today() + " known=" + status.signedTodayKnown()
                 + " signed=" + status.signedToday() + " continueDays=" + days);
         if (Prefs.getBoolean(Prefs.DEBUG, DEBUG_DEFAULT)) {

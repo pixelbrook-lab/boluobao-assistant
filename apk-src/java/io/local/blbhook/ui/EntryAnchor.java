@@ -9,13 +9,18 @@ import java.lang.reflect.Field;
 import java.util.WeakHashMap;
 
 /**
- * Long-press entry on the host 「我的」 tab. Click listeners already installed by the host are not replaced.
- * An existing long-click listener is chained when it can be read, then {@code onOpen} runs and the event is consumed.
+ * Long-press entry on the host 「我的」 tab, with automatic backup anchors on the shelf title
+ * bar and settings row so hiding the bottom bar or 「我的」 tab never strands the module UI.
  */
 public final class EntryAnchor {
     private static final String HOST_PACKAGE = "com.sfacg";
-    private static final String CONTAINER_ID = "main_tab_container5";
-    private static final String IMAGE_ID = "main_tab_image5";
+    private static final String PRIMARY_CONTAINER_ID = "main_tab_container5";
+    private static final String PRIMARY_IMAGE_ID = "main_tab_image5";
+    private static final String[] BACKUP_IDS = new String[] {
+            "shelf_title_view",
+            "tvShelfTitle",
+            "my_setting_layout"
+    };
     private static final String MARKER = "io.local.blbhook.ui.EntryAnchor";
 
     /** Weak keys so a detached tab view can be collected. Values do not point back at the view. */
@@ -25,8 +30,8 @@ public final class EntryAnchor {
     }
 
     /**
-     * Attaches once. Returns true when a listener is already attached or was attached now.
-     * Call on the main thread after the tab hierarchy exists. A false result is retryable.
+     * Attaches to the primary 「我的」 tab and any currently inflated backup anchors.
+     * Returns true once the primary tab (or at least one backup anchor) is attached.
      */
     public static boolean attachLongPress(Activity host, final Runnable onOpen) {
         if (host == null || onOpen == null) {
@@ -35,18 +40,26 @@ public final class EntryAnchor {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             return false;
         }
-        int containerId = identifier(host, CONTAINER_ID);
-        View anchor = containerId != 0 ? host.findViewById(containerId) : null;
-        int tagKey = containerId;
-        if (anchor == null) {
-            int imageId = identifier(host, IMAGE_ID);
-            anchor = imageId != 0 ? host.findViewById(imageId) : null;
-            tagKey = imageId;
+        boolean primaryAttached = attachById(host, PRIMARY_CONTAINER_ID, onOpen);
+        if (!primaryAttached) {
+            primaryAttached = attachById(host, PRIMARY_IMAGE_ID, onOpen);
         }
+        for (int i = 0; i < BACKUP_IDS.length; i++) {
+            attachById(host, BACKUP_IDS[i], onOpen);
+        }
+        return primaryAttached;
+    }
+
+    private static boolean attachById(Activity host, String idName, final Runnable onOpen) {
+        int resId = identifier(host, idName);
+        if (resId == 0) {
+            return false;
+        }
+        View anchor = host.findViewById(resId);
         if (anchor == null) {
             return false;
         }
-        if (alreadyAttached(anchor, tagKey)) {
+        if (alreadyAttached(anchor, resId)) {
             return true;
         }
         final View.OnLongClickListener previous = currentLongClick(anchor);
@@ -69,7 +82,7 @@ public final class EntryAnchor {
             }
         });
         anchor.setLongClickable(true);
-        mark(anchor, tagKey);
+        mark(anchor, resId);
         return true;
     }
 
@@ -99,7 +112,6 @@ public final class EntryAnchor {
     private static void mark(View view, int tagKey) {
         if (tagKey != 0) {
             try {
-                // Do not overwrite a tag the host already stored under this key.
                 if (view.getTag(tagKey) == null) {
                     view.setTag(tagKey, MARKER);
                 }

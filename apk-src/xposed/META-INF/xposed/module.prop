@@ -2,4 +2,4 @@ minApiVersion=101
 targetApiVersion=102
 staticScope=false
 autoHotReload=false
-description=菠萝包轻小说增强：自动签到等
+description=菠萝包轻小说增强：自动签到、全页面界面净化与弹窗拦截
