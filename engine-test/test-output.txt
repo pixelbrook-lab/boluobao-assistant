@@ -1,0 +1,4 @@
+Wrote 10 vectors to engine-test\signature_vectors.json
+PASS SfSignatureTest: V2=6/6, LEGACY=4/4, nonce/validation=PASS
+PASS MiniJsonTest: nested objects/arrays/escapes/numbers/writer/strict-errors
+PASS SfClientEngineTest: headers/body/gzip/status/rewards/claim/success/already/business200/401/maintenance/device/version/risk/network

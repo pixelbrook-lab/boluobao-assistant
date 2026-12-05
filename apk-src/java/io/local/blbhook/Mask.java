@@ -1,10 +1,16 @@
 package io.local.blbhook;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
-final class Mask {
+import io.local.blbhook.sfacg.MiniJson;
+
+public final class Mask {
     private Mask() {
     }
 
@@ -28,7 +34,14 @@ final class Mask {
                 || normalized.contains("security")
                 || normalized.contains("secret")
                 || normalized.contains("authorization")
-                || normalized.contains("auth")) {
+                || normalized.contains("auth")
+                || normalized.contains("account")
+                || normalized.contains("nick")
+                || normalized.equals("uid")
+                || normalized.contains("userid")
+                || normalized.contains("user_id")
+                || normalized.contains("deviceid")
+                || normalized.contains("device_id")) {
             return secret(value);
         }
         return mask(value);
@@ -66,6 +79,51 @@ final class Mask {
             out.append(key).append('=').append(forKey(key, part.substring(equals + 1)));
         }
         return out.toString();
+    }
+
+    public static String json(String value) {
+        if (value == null) {
+            return "null";
+        }
+        try {
+            String result = MiniJson.stringify(sanitizeJson(MiniJson.parse(value), null));
+            return result.length() > 1500 ? result.substring(0, 1500) + "…" : result;
+        } catch (RuntimeException ignored) {
+            return "<non-json body len=" + value.length() + ">";
+        }
+    }
+
+    private static Object sanitizeJson(Object value, String key) {
+        if (key != null && isSensitiveKey(key)) {
+            return value == null ? null : "…";
+        }
+        if (value instanceof Map) {
+            Map<String, Object> result = new LinkedHashMap<String, Object>();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                String childKey = String.valueOf(entry.getKey());
+                result.put(childKey, sanitizeJson(entry.getValue(), childKey));
+            }
+            return result;
+        }
+        if (value instanceof List) {
+            List<Object> result = new ArrayList<Object>();
+            for (Object item : (List<?>) value) {
+                result.add(sanitizeJson(item, key));
+            }
+            return result;
+        }
+        return value;
+    }
+
+    private static boolean isSensitiveKey(String key) {
+        String normalized = key.toLowerCase(Locale.ROOT);
+        return normalized.contains("account") || normalized.contains("token")
+                || normalized.contains("cookie") || normalized.contains("nick")
+                || normalized.contains("session") || normalized.contains("security")
+                || normalized.contains("secret") || normalized.contains("authorization")
+                || normalized.contains("auth") || normalized.equals("uid")
+                || normalized.contains("userid") || normalized.contains("user_id")
+                || normalized.contains("deviceid") || normalized.contains("device_id");
     }
 
     private static String secret(String value) {
