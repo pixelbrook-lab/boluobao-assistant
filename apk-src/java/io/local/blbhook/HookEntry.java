@@ -16,6 +16,7 @@ public final class HookEntry extends XposedModule {
     private static final String TARGET = "com.sfacg";
 
     private final AtomicBoolean attachHooked = new AtomicBoolean(false);
+    private final Diag diag = new Diag(this);
 
     public HookEntry() {
         super();
@@ -29,6 +30,7 @@ public final class HookEntry extends XposedModule {
             }
             String process = param.getProcessName();
             if (isTargetProcess(process)) {
+                diag.installCoreHooks();
                 installAttachHook("onModuleLoaded:" + process);
             }
         } catch (Throwable t) {
@@ -43,6 +45,7 @@ public final class HookEntry extends XposedModule {
                 return;
             }
             noteLoaded("onPackageLoaded");
+            diag.installCoreHooks();
             installAttachHook("onPackageLoaded");
         } catch (Throwable t) {
             safeError("onPackageLoaded failed", t);
@@ -56,6 +59,8 @@ public final class HookEntry extends XposedModule {
                 return;
             }
             noteLoaded("onPackageReady");
+            diag.installCoreHooks();
+            diag.onPackageReady(param.getClassLoader());
             installAttachHook("onPackageReady");
         } catch (Throwable t) {
             safeError("onPackageReady failed", t);
@@ -78,6 +83,9 @@ public final class HookEntry extends XposedModule {
                     Object self = chain.getThisObject();
                     if (self instanceof Context
                             && TARGET.equals(((Context) self).getPackageName())) {
+                        if (self instanceof Application) {
+                            diag.onApplicationAttach((Application) self);
+                        }
                         safeInfo("BLBHook saw Application.attach in com.sfacg (version="
                                 + hostVersion((Context) self) + ")");
                     }
