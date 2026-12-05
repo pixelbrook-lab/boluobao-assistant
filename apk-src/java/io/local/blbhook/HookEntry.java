@@ -10,6 +10,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
+import io.local.blbhook.ui.EntryAnchor;
+import io.local.blbhook.ui.SettingsSheet;
 
 public final class HookEntry extends XposedModule {
     static final String TAG = "BLBHook";
@@ -95,7 +97,7 @@ public final class HookEntry extends XposedModule {
             Method postResume = Activity.class.getDeclaredMethod("onPostResume");
             hook(postResume).setId("blbhook-main-post-resume").intercept(chain -> {
                 Object result = chain.proceed();
-                observeMainActivity(chain.getThisObject(), false);
+                observeMainActivity(chain.getThisObject(), false, true);
                 return result;
             });
             Method focus = Activity.class.getDeclaredMethod("onWindowFocusChanged", boolean.class);
@@ -103,7 +105,7 @@ public final class HookEntry extends XposedModule {
                 Object result = chain.proceed();
                 Object focused = chain.getArg(0);
                 if (Boolean.TRUE.equals(focused)) {
-                    observeMainActivity(chain.getThisObject(), true);
+                    observeMainActivity(chain.getThisObject(), true, false);
                 }
                 return result;
             });
@@ -113,10 +115,18 @@ public final class HookEntry extends XposedModule {
         }
     }
 
-    private void observeMainActivity(Object self, boolean focused) {
+    private void observeMainActivity(Object self, boolean focused, boolean attachEntry) {
         try {
             if (self instanceof Activity && MAIN_ACTIVITY.equals(self.getClass().getName())) {
-                Activity activity = (Activity) self;
+                final Activity activity = (Activity) self;
+                if (attachEntry) {
+                    EntryAnchor.attachLongPress(activity, new Runnable() {
+                        @Override
+                        public void run() {
+                            SettingsSheet.show(activity, SigninService.get());
+                        }
+                    });
+                }
                 boolean hasFocus = focused || activity.hasWindowFocus();
                 SigninService.get().onMainActivity(activity, hasFocus);
             }

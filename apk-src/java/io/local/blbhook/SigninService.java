@@ -5,7 +5,6 @@ import android.app.Application;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
-import android.widget.Toast;
 
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -16,8 +15,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import io.local.blbhook.sfacg.HostTransport;
 import io.local.blbhook.sfacg.SfClient;
 import io.local.blbhook.sfacg.SigninEngine;
+import io.local.blbhook.ui.Bridge;
+import io.local.blbhook.ui.StatusSnapshot;
+import io.local.blbhook.ui.Toasts;
 
-public final class SigninService {
+public final class SigninService implements Bridge {
     private static final String TAG = "BLBHook";
     private static final boolean DEBUG_DEFAULT = true;
     private static final SigninService INSTANCE = new SigninService();
@@ -96,6 +98,149 @@ public final class SigninService {
         }, 2500L);
     }
 
+    @Override
+    public boolean isAutoSigninEnabled() {
+        return Prefs.getBoolean(Prefs.AUTO_SIGNIN, true);
+    }
+
+    @Override
+    public void setAutoSigninEnabled(boolean value) {
+        Prefs.putBoolean(Prefs.AUTO_SIGNIN, value);
+    }
+
+    @Override
+    public boolean isClaimRewardsEnabled() {
+        return Prefs.getBoolean(Prefs.CLAIM_REWARDS, false);
+    }
+
+    @Override
+    public void setClaimRewardsEnabled(boolean value) {
+        Prefs.putBoolean(Prefs.CLAIM_REWARDS, value);
+    }
+
+    @Override
+    public boolean isBusy() {
+        return busy.get();
+    }
+
+    @Override
+    public StatusSnapshot snapshot() {
+        boolean known = SigninEngine.todayUtc8().equals(Prefs.getString(Prefs.SIGNED_DATE, ""));
+        boolean signed = known && Prefs.getBoolean(Prefs.SIGNED_TODAY, false);
+        return new StatusSnapshot(known, signed, Prefs.getInt(Prefs.CONTINUE_DAYS, 0),
+                Prefs.getString(Prefs.LAST_OUTCOME, null), Prefs.getString(Prefs.LAST_MESSAGE, null),
+                Prefs.getLong(Prefs.LAST_UPDATE_TIME, 0L));
+    }
+
+    @Override
+    public void refresh(final Runnable onDone) {
+        if (engine == null || !busy.compareAndSet(false, true)) {
+            finishCallback(onDone);
+            return;
+        }
+        worker.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    recordStatus(engine.fetchStatus());
+                } catch (SigninEngine.SigninException error) {
+                    SigninEngine.Outcome outcome = outcomeFor(error);
+                    recordResult(outcome, safeMessage(error.getMessage()));
+                    if (outcome == SigninEngine.Outcome.SESSION_INVALID) {
+                        toast("未登录或登录已失效，请在菠萝包中登录");
+                    }
+                } catch (Throwable error) {
+                    recordResult(SigninEngine.Outcome.NETWORK_ERROR, "状态刷新失败");
+                    Log.e(TAG, "Status refresh failed", error);
+                } finally {
+                    busy.set(false);
+                    finishCallback(onDone);
+                }
+            }
+        });
+    }
+
+    @Override
+    public void signNow(final Runnable onDone) {
+        if (engine == null || !busy.compareAndSet(false, true)) {
+            finishCallback(onDone);
+            return;
+        }
+        worker.execute(new Runnable() {
+            @Override
+            public void run() {
+                runManualSignin(onDone);
+            }
+        });
+    }
+
+    private void runManualSignin(Runnable onDone) {
+        try {
+            SigninEngine.SignResult result = engine.signin();
+            recordResult(result.outcome(), result.message());
+            if (result.outcome() == SigninEngine.Outcome.SUCCESS) {
+                Prefs.putString(Prefs.SIGNED_DATE, SigninEngine.todayUtc8());
+                Prefs.putBoolean(Prefs.SIGNED_TODAY, true);
+            }
+            if (result.outcome() == SigninEngine.Outcome.SUCCESS
+                    || result.outcome() == SigninEngine.Outcome.ALREADY_SIGNED) {
+                Long days = null;
+                try {
+                    SigninEngine.SignStatus status = engine.fetchStatus();
+                    recordStatus(status);
+                    days = status.totalContinueDays();
+                } catch (Throwable error) {
+                    Log.w(TAG, "Post-sign-in status refresh failed: "
+                            + error.getClass().getSimpleName());
+                }
+                claimEligibleRewards(days);
+            }
+            toast(manualMessage(result));
+            info("Manual sign-in: " + result.outcome() + " http=" + result.httpCode()
+                    + " error=" + result.errorCode());
+        } catch (SigninEngine.SigninException error) {
+            SigninEngine.Outcome outcome = outcomeFor(error);
+            recordResult(outcome, safeMessage(error.getMessage()));
+            toast(outcome == SigninEngine.Outcome.SESSION_INVALID
+                    ? "未登录或登录已失效，请在菠萝包中登录"
+                    : "签到失败：" + displayMessage(outcome, error.getMessage()));
+        } catch (Throwable error) {
+            recordResult(SigninEngine.Outcome.NETWORK_ERROR, "模块调用失败");
+            Log.e(TAG, "Manual sign-in failed", error);
+            toast("签到失败：模块调用失败");
+        } finally {
+            busy.set(false);
+            finishCallback(onDone);
+        }
+    }
+
+    private void finishCallback(final Runnable onDone) {
+        if (onDone == null) {
+            return;
+        }
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                onDone.run();
+            }
+        });
+    }
+
+    private String manualMessage(SigninEngine.SignResult result) {
+        switch (result.outcome()) {
+            case SUCCESS:
+                return "签到成功";
+            case ALREADY_SIGNED:
+                return "今日已签到";
+            case MAINTENANCE:
+                return "签到系统维护中（0–1 点）";
+            case SESSION_INVALID:
+                return "未登录或登录已失效，请在菠萝包中登录";
+            default:
+                return "签到失败：" + displayMessage(result.outcome(), result.message());
+        }
+    }
+
     private boolean canAttemptAutomatically() {
         String today = SigninEngine.todayUtc8();
         return engine != null
@@ -160,7 +305,7 @@ public final class SigninService {
 
     private void recordStatus(SigninEngine.SignStatus status) {
         lastStatus = status;
-        Prefs.putString(Prefs.SIGNED_DATE, status.today());
+        Prefs.putString(Prefs.SIGNED_DATE, status.signedTodayKnown() ? status.today() : "");
         Prefs.putBoolean(Prefs.SIGNED_TODAY, status.signedTodayKnown() && status.signedToday());
         Long days = status.totalContinueDays();
         Prefs.putInt(Prefs.CONTINUE_DAYS, days == null ? 0 : (int) Math.min(days, Integer.MAX_VALUE));
@@ -264,20 +409,8 @@ public final class SigninService {
         return clean.length() > 300 ? clean.substring(0, 300) + "…" : clean;
     }
 
-    private void toast(final String text) {
-        final Application app = application;
-        if (app == null) {
-            return;
-        }
-        main.post(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    Toast.makeText(app, text, Toast.LENGTH_SHORT).show();
-                } catch (RuntimeException ignored) {
-                }
-            }
-        });
+    private void toast(String text) {
+        Toasts.show(application, text);
     }
 
     private static void info(String message) {

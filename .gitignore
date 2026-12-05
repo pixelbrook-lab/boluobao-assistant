@@ -3,3 +3,4 @@ dist/
 keystore.jks
 *.idsig
 engine-test/classes/
+ui-test/classes/
