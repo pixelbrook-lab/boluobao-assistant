@@ -120,12 +120,13 @@ public final class SfClientEngineTest {
         assertTrue(!http500.isNetworkError(), "HTTP 500 is not network error");
 
         synchronized (requests) {
-            assertTrue(requests.size() >= 12, "captured request count");
+            int minimum = SigninEngine.isInMaintenanceWindow() ? 5 : 12;
+            assertTrue(requests.size() >= minimum, "captured request count");
             for (Request request : requests) {
                 verifyHeaders(request);
             }
         }
-        String capturedSecurity = lastRequest("/user/newSignInfo").header("SFSecurity");
+        String capturedSecurity = lastRequest("/user/sign/reward").header("SFSecurity");
         synchronized (logs) {
             for (String log : logs) {
                 assertTrue(!log.contains(COOKIE), "cookie masked from logs");

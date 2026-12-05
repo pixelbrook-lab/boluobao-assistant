@@ -21,7 +21,7 @@
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="菠萝包轻小说增强：自动签到等" />
+            android:value="@string/app_desc" />
         <meta-data
             android:name="xposedminversion"
             android:value="93" />
