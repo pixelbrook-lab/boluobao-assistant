@@ -166,7 +166,7 @@ public final class SfClientEngineTest {
         } else if (path.equals("/user/sign/week")) {
             String today = SigninEngine.todayUtc8();
             respond(exchange, 200, "{\"status\":{\"httpCode\":200,\"errorCode\":200,\"msg\":\"ok\"},"
-                    + "\"data\":{\"items\":[{\"date\":\"" + today + "\",\"desc\":\"Today\","
+                    + "\"data\":{\"items\":[{\"date\":\"" + today + "T00:00:00+08:00\",\"desc\":\"Today\","
                     + "\"isSignIn\":true,\"reward\":[{\"name\":\"代券\",\"num\":5}]}]}}", false);
         } else if (path.equals("/user/sign/continueDay")) {
             respond(exchange, 200, "{\"status\":{\"httpCode\":200},\"data\":{"

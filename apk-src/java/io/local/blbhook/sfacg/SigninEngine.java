@@ -463,7 +463,7 @@ public class SigninEngine {
                     }
                 }
             }
-            if (today.equals(date) && signed != null) {
+            if (today.equals(normalizeDate(date)) && signed != null) {
                 state.merge(signed);
             }
             for (Object child : object.values()) {
@@ -488,6 +488,14 @@ public class SigninEngine {
                 }
             }
         }
+    }
+
+    private static String normalizeDate(String value) {
+        if (value == null || value.length() < 10) {
+            return value;
+        }
+        String date = value.substring(0, 10);
+        return date.matches("\\d{4}-\\d{2}-\\d{2}") ? date : value;
     }
 
     private static void collectKeys(Object value, String path, Set<String> keys) {
