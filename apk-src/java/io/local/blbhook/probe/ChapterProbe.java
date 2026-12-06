@@ -9,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RecordingCanvas;
 import android.graphics.Typeface;
+import android.text.Layout;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -786,8 +787,33 @@ public final class ChapterProbe {
         if (count == 0) {
             failures++;
         }
+        boolean layoutDrawText = installLayoutDrawHook(module);
         return "hooks=" + hooks + " failures=" + failures + " stringRun=" + stringRun
-                + " classes=" + DRAW_HOOK_COUNTS;
+                + " classes=" + DRAW_HOOK_COUNTS + " layoutDrawText=" + layoutDrawText;
+    }
+
+    private static boolean installLayoutDrawHook(XposedModule module) {
+        try {
+            Method drawText = Layout.class.getDeclaredMethod("drawText", Canvas.class);
+            module.hook(drawText).setId("blbhook-chapter-probe-layout-draw-text").intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    ReaderSession session = currentReaderSession();
+                    if (session != null && chain.getThisObject() instanceof Layout) {
+                        Layout layout = (Layout) chain.getThisObject();
+                        session.layoutCensus.addText(layout.getText(), 0,
+                                layout.getText() == null ? 0 : layout.getText().length(), layout.getPaint());
+                    }
+                } catch (Throwable error) {
+                    safeError("layout draw observation failed", error);
+                }
+                return result;
+            });
+            return true;
+        } catch (Throwable error) {
+            safeError("layout draw hook install failed", error);
+            return false;
+        }
     }
 
     private static int installDrawHook(XposedModule module, String name,
@@ -906,7 +932,7 @@ public final class ChapterProbe {
         if (activeReaderSession != session || resumedReader.get() != session.activity) {
             return;
         }
-        Log.i(TAG, session.census.summary(elapsedSeconds));
+        Log.i(TAG, session.census.summary(elapsedSeconds, session.layoutCensus));
         if (elapsedSeconds == 25) {
             activeReaderSession = null;
         }
@@ -1083,6 +1109,7 @@ public final class ChapterProbe {
         final Activity activity;
         final long endAt;
         final DrawCensus census = new DrawCensus();
+        final DrawCensus layoutCensus = new DrawCensus();
 
         ReaderSession(Activity activity, long endAt) {
             this.activity = activity;
@@ -1177,9 +1204,19 @@ public final class ChapterProbe {
             typefaceCalls.put(typeface, count == null ? 1L : count + 1L);
         }
 
-        synchronized String summary(int elapsedSeconds) {
+        synchronized String summary(int elapsedSeconds, DrawCensus layout) {
+            if (drawTextCalls == 0 && layout.drawTextCalls > 0) {
+                return layout.summary(elapsedSeconds, drawBitmapCalls, "Layout.drawText", 0L);
+            }
+            return summary(elapsedSeconds, drawBitmapCalls, "Canvas", layout.drawTextCalls);
+        }
+
+        private synchronized String summary(int elapsedSeconds, long bitmapCalls,
+                String textSource, long layoutDrawTextCalls) {
             StringBuilder out = new StringBuilder("[DRAW-PROBE] elapsed=")
-                    .append(elapsedSeconds).append("s drawTextCalls=").append(drawTextCalls)
+                    .append(elapsedSeconds).append("s textSource=").append(textSource)
+                    .append(" drawTextCalls=").append(drawTextCalls)
+                    .append(" layoutDrawTextCalls=").append(layoutDrawTextCalls)
                     .append(" chars=").append(total)
                     .append(" ascii=").append(ascii)
                     .append(" cjkUnified=").append(cjkUnified)
@@ -1193,7 +1230,7 @@ public final class ChapterProbe {
                     .append(" cjkExtBPlusPm=").append(perMille(cjkExtBPlus, total))
                     .append(" privateUsePm=").append(perMille(privateUse, total))
                     .append(" otherNonAsciiPm=").append(perMille(otherNonAscii, total))
-                    .append(" drawBitmapCalls=").append(drawBitmapCalls)
+                    .append(" drawBitmapCalls=").append(bitmapCalls)
                     .append(" typefaceDistinct=")
                     .append(typefaceCalls.size() + (nullTypefaceCalls > 0 ? 1 : 0))
                     .append(" typefaces=[");
