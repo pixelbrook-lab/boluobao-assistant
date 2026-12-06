@@ -63,7 +63,7 @@ import io.local.blbhook.sfacg.BgScheduleMath;
  * light/dark palette and restores host window bars, focus, and purifier state cleanly on close.
  */
 public final class SettingsSheet {
-    public static final String MODULE_VERSION = "0.6.3";
+    public static final String MODULE_VERSION = "0.6.4";
     public static final String HOST_VERSION = "5.2.96";
 
     private static final String TAG = "BLBHook";
@@ -1057,7 +1057,7 @@ public final class SettingsSheet {
             if (i > 0) {
                 rulesCard.addView(hairline());
             }
-            Switch sw = addSwitchRow(rulesCard, rule.title, rule.subtitle, 14f);
+            Switch sw = addSwitchRow(rulesCard, rule.title, null, 14f);
             ruleSwitches.put(rule.key, sw);
             sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
                 @Override
@@ -1340,12 +1340,14 @@ public final class SettingsSheet {
         LinearLayout texts = new LinearLayout(activity);
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.addView(label(title, titleSp, theme.textPrimary, false));
-        TextView subtitleView = label(subtitle, 12f, theme.textSecondary, false);
-        subtitleView.setMaxLines(2);
-        LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        subtitleLp.topMargin = theme.dp(2);
-        texts.addView(subtitleView, subtitleLp);
+        if (subtitle != null && !subtitle.trim().isEmpty()) {
+            TextView subtitleView = label(subtitle, 12f, theme.textSecondary, false);
+            subtitleView.setMaxLines(2);
+            LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            subtitleLp.topMargin = theme.dp(2);
+            texts.addView(subtitleView, subtitleLp);
+        }
         row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final Switch toggle = new Switch(activity);

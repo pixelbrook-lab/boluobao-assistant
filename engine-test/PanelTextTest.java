@@ -29,8 +29,10 @@ public final class PanelTextTest {
 
     private static void testGroupSummaryAndCounts() {
         assertEquals("已启用 3 / 9", PanelText.groupSummary(3, 9), "group summary");
-        assertEquals("已启用 1 / 8", PanelText.groupSummary(1, PurifySpec.rulesInGroup(PurifySpec.GROUP_NAV).size()),
+        assertEquals("已启用 1 / 7", PanelText.groupSummary(1, PurifySpec.rulesInGroup(PurifySpec.GROUP_NAV).size()),
                 "nav group total");
+        assertEquals("已启用 1 / 2", PanelText.groupSummary(1, PurifySpec.rulesInGroup(PurifySpec.GROUP_BEAUTY).size()),
+                "beauty group total");
         assertEquals("已启用 0 / 0", PanelText.groupSummary(-1, -2), "invalid counts clamped");
         Set<String> enabled = new HashSet<String>();
         enabled.add(PurifySpec.KEY_LIB_CAROUSEL);
@@ -38,7 +40,8 @@ public final class PanelTextTest {
         enabled.add(PurifySpec.KEY_NAV_CENTER_ACT);
         enabled.add(PurifySpec.KEY_NAV_BEAUTIFY);
         assertEquals(2, PanelText.countEnabled(PurifySpec.GROUP_LIBRARY, enabled), "library count");
-        assertEquals(2, PanelText.countEnabled(PurifySpec.GROUP_NAV, enabled), "nav count");
+        assertEquals(1, PanelText.countEnabled(PurifySpec.GROUP_NAV, enabled), "nav count");
+        assertEquals(1, PanelText.countEnabled(PurifySpec.GROUP_BEAUTY, enabled), "beauty count");
         assertEquals(0, PanelText.countEnabled("missing", enabled), "unknown group");
         assertEquals(0, PanelText.countEnabled(PurifySpec.GROUP_NAV, null), "null set");
     }

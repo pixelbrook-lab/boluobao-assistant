@@ -19,7 +19,7 @@ public final class PurifySpecTest {
 
     private static void testCatalogIntegrity() {
         List<PurifySpec.Group> groups = PurifySpec.groups();
-        assertTrue(groups.size() == 8, "expected 8 groups, got " + groups.size());
+        assertTrue(groups.size() == 9, "expected 9 groups, got " + groups.size());
         Set<String> groupIds = new HashSet<String>();
         for (PurifySpec.Group g : groups) {
             assertTrue(groupIds.add(g.id), "duplicate group id: " + g.id);
@@ -35,13 +35,14 @@ public final class PurifySpecTest {
             assertTrue(!r.title.contains("BLBHook") && !r.subtitle.contains("BLBHook"),
                     "stale BLBHook display name in rule: " + r.key);
         }
-        assertTrue(PurifySpec.rules().size() == 70,
-                "expected 70 rules, got " + PurifySpec.rules().size());
+        assertTrue(PurifySpec.rules().size() == 73,
+                "expected 73 rules, got " + PurifySpec.rules().size());
 
         // Verify v0.5.0 / v0.6.3 rules and defaults
         assertRule(PurifySpec.KEY_POPUP_SIGN_PROMO, PurifySpec.GROUP_POPUP, true);
         assertRule(PurifySpec.KEY_POPUP_SIGN_DIALOG, PurifySpec.GROUP_POPUP, false);
-        assertRule(PurifySpec.KEY_NAV_BEAUTIFY, PurifySpec.GROUP_NAV, false);
+        assertRule(PurifySpec.KEY_NAV_BEAUTIFY, PurifySpec.GROUP_BEAUTY, false);
+        assertRule(PurifySpec.KEY_BEAUTY_TOPBAR_UNIFY, PurifySpec.GROUP_BEAUTY, true);
         assertRule(PurifySpec.KEY_NAV_SWIPE_SWITCH, PurifySpec.GROUP_NAV, true);
         assertRule(PurifySpec.KEY_LIB_REFRESH_AD, PurifySpec.GROUP_LIBRARY, true);
         assertRule(PurifySpec.KEY_READER_SHARE_GUIDE, PurifySpec.GROUP_READER, true);
@@ -49,6 +50,8 @@ public final class PurifySpecTest {
         assertRule(PurifySpec.KEY_LIB_TAB_COMIC, PurifySpec.GROUP_LIBRARY, false);
         assertRule(PurifySpec.KEY_LIB_TAB_AUDIO, PurifySpec.GROUP_LIBRARY, false);
         assertRule(PurifySpec.KEY_LIB_TAB_SHORT, PurifySpec.GROUP_LIBRARY, false);
+        assertRule(PurifySpec.KEY_LIB_HIDE_AUDIO_SECTION, PurifySpec.GROUP_LIBRARY, false);
+        assertRule(PurifySpec.KEY_LIB_HIDE_COMIC_CARD, PurifySpec.GROUP_LIBRARY, false);
 
         // Verify v0.5.0+ / v0.6.3 watched layouts & whole-item collapse rule mapping
         String[] watched = new String[] {
@@ -74,7 +77,9 @@ public final class PurifySpecTest {
                 "blb_reader_fragment_layout_page_last2",
                 "dy_blb_reader_fragment_layout_page_last",
                 "sf_comic_reader_layout_page_last",
-                "sf_activity_search_book_list"
+                "sf_activity_search_book_list",
+                "sf_item_recommend_albums_push",
+                "sf_item_recommend_comic"
         };
         for (String layout : watched) {
             assertTrue(PurifySpec.isWatchedLayout(layout), "expected watched layout: " + layout);
@@ -87,6 +92,12 @@ public final class PurifySpecTest {
                 PurifySpec.collapseRuleForWatchedLayout("sf_item_recommend_ai_banner")), "ai banner collapse map");
         assertTrue(PurifySpec.KEY_LIB_HOT_TAGS.equals(
                 PurifySpec.collapseRuleForWatchedLayout("sf_item_recommend_hot_tags")), "hot tags collapse map");
+        assertTrue(PurifySpec.KEY_LIB_HIDE_AUDIO_SECTION.equals(
+                PurifySpec.collapseRuleForWatchedLayout("sf_item_recommend_albums_push")),
+                "audio section collapse map");
+        assertTrue(PurifySpec.KEY_LIB_HIDE_COMIC_CARD.equals(
+                PurifySpec.collapseRuleForWatchedLayout("sf_item_recommend_comic")),
+                "comic card collapse map");
         assertTrue(PurifySpec.KEY_DETAIL_ACT_BANNERS.equals(
                 PurifySpec.collapseRuleForWatchedLayout("sf_detail_act_pushes_layout")), "detail act pushes collapse map");
         assertTrue(PurifySpec.KEY_DETAIL_SUPPORTER_TICKER.equals(

@@ -48,6 +48,7 @@ import io.local.blbhook.ui.EntryAnchor;
 import io.local.blbhook.ui.NavBarOverlay;
 import io.local.blbhook.ui.NavBarSpec;
 import io.local.blbhook.ui.SettingsSheet;
+import io.local.blbhook.ui.TopBarUnifier;
 
 /**
  * Reversible, page-scoped view purifier for {@code com.sfacg}.
@@ -842,13 +843,34 @@ public final class ViewSweeper {
         }
 
         cancelDispatchedTouch(chain, ev);
+        final boolean forwardNext = dx < 0f;
+        final View target = targetContainer;
+        boolean transitioned = false;
         try {
-            targetContainer.performClick();
-        } catch (RuntimeException ignored) {
+            transitioned = TabTransition.start(activity, flContent, forwardNext, dt, Math.abs(dx),
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                target.performClick();
+                            } catch (RuntimeException ignored) {
+                            }
+                            NavBarOverlay.syncSelectionNow(activity);
+                            scheduleDebouncedSweep(activity);
+                        }
+                    });
+        } catch (Throwable ignored) {
+            transitioned = false;
         }
-        NavBarOverlay.syncSelectionNow(activity);
-        scheduleDebouncedSweep(activity);
-        animateMainTabTransition(flContent, tracker, dx < 0f);
+        if (!transitioned) {
+            try {
+                target.performClick();
+            } catch (RuntimeException ignored) {
+            }
+            NavBarOverlay.syncSelectionNow(activity);
+            scheduleDebouncedSweep(activity);
+            animateMainTabTransition(flContent, tracker, forwardNext);
+        }
         return true;
     }
 
@@ -905,6 +927,10 @@ public final class ViewSweeper {
     public void onActivityDestroyed(Activity activity) {
         if (activity == null) {
             return;
+        }
+        try {
+            TabTransition.cancel(activity);
+        } catch (Throwable ignored) {
         }
         MainSwipeTracker tracker = mainSwipeTrackers.remove(activity);
         if (tracker != null && tracker.activeTransition != null) {
@@ -2755,7 +2781,11 @@ public final class ViewSweeper {
                     planSearchActivity(activity, decor, cfg, plan);
                 }
             }
-            return applyPlan(activity, plan, cfg);
+            boolean changed = applyPlan(activity, plan, cfg);
+            // Runs after the plan so the header spacers' own save/restore never captures our fill.
+            TopBarUnifier.apply(decor, activity,
+                    cfg.isEffective(PurifySpec.KEY_BEAUTY_TOPBAR_UNIFY));
+            return changed;
         } catch (Throwable error) {
             Log.w(TAG, "View sweep failed: " + error.getClass().getSimpleName());
             return false;

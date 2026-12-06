@@ -16,6 +16,7 @@ import java.util.Set;
 public final class PurifySpec {
     public static final String GROUP_POPUP = "popup";
     public static final String GROUP_NAV = "nav";
+    public static final String GROUP_BEAUTY = "beauty";
     public static final String GROUP_SHELF = "shelf";
     public static final String GROUP_LIBRARY = "library";
     public static final String GROUP_DETAIL = "detail";
@@ -42,6 +43,7 @@ public final class PurifySpec {
     public static final String KEY_NAV_TAB_MINE = "nav_tab_mine";
     public static final String KEY_NAV_ENTIRE_BAR = "nav_entire_bar";
     public static final String KEY_NAV_BEAUTIFY = "nav_beautify";
+    public static final String KEY_BEAUTY_TOPBAR_UNIFY = "beauty_topbar_unify";
     public static final String KEY_NAV_SWIPE_SWITCH = "nav_swipe_switch";
 
     // Shelf keys
@@ -70,6 +72,8 @@ public final class PurifySpec {
     public static final String KEY_LIB_TAB_COMIC = "lib_tab_comic";
     public static final String KEY_LIB_TAB_AUDIO = "lib_tab_audio";
     public static final String KEY_LIB_TAB_SHORT = "lib_tab_short";
+    public static final String KEY_LIB_HIDE_AUDIO_SECTION = "lib_hide_audio_section";
+    public static final String KEY_LIB_HIDE_COMIC_CARD = "lib_hide_comic_card";
 
     // Novel Detail keys
     public static final String KEY_DETAIL_FLOAT_MASCOT = "detail_float_mascot";
@@ -189,7 +193,8 @@ public final class PurifySpec {
     static {
         List<Group> groups = new ArrayList<Group>();
         groups.add(new Group(GROUP_POPUP, "弹窗与开屏", "拦截活动海报、广告插屏与自动跳过开屏"));
-        groups.add(new Group(GROUP_NAV, "底部导航栏", "隐藏中间活动图标或精简底栏标签"));
+        groups.add(new Group(GROUP_NAV, "底部导航栏", "隐藏中间活动图标或精简底栏标签；隐藏后仍可长按书架标题栏打开本面板"));
+        groups.add(new Group(GROUP_BEAUTY, "美化", "底栏外观与切换动效"));
         groups.add(new Group(GROUP_SHELF, "书架", "精简书架顶部推荐卡片、按钮与横幅"));
         groups.add(new Group(GROUP_LIBRARY, "书库", "精简轮播、活动征文、标签云与顶部入口"));
         groups.add(new Group(GROUP_DETAIL, "书籍详情页", "精简悬浮挂件、催月票提示、打赏/月票卡与弹幕"));
@@ -232,8 +237,10 @@ public final class PurifySpec {
                 "隐藏后可长按书架标题栏打开菠萝包助手", false));
         rules.add(new Rule(KEY_NAV_ENTIRE_BAR, GROUP_NAV, "隐藏整条底部导航栏",
                 "彻底隐藏底栏并消除底部空白（长按书架标题打开设置）", false));
-        rules.add(new Rule(KEY_NAV_BEAUTIFY, GROUP_NAV, "美化底栏",
-                "悬浮半透明胶囊底栏，隐藏什么标签就少几个按钮", false));
+        rules.add(new Rule(KEY_NAV_BEAUTIFY, GROUP_BEAUTY, "美化底栏",
+                "悬浮液态玻璃胶囊底栏，隐藏什么标签就少几个按钮", false));
+        rules.add(new Rule(KEY_BEAUTY_TOPBAR_UNIFY, GROUP_BEAUTY, "统一顶栏风格",
+                "书架/书库/我的三页顶栏统一为品牌纵向渐变，「我的」固定栏底边渐隐到页面", true));
         rules.add(new Rule(KEY_NAV_SWIPE_SWITCH, GROUP_NAV, "左右滑动切换主页面",
                 "在书架/书库/我的等主页面左右滑动切换底栏标签，不抢占横向控件与书库内分页", true));
 
@@ -286,6 +293,10 @@ public final class PurifySpec {
                 "单独隐藏书库顶栏中的「有声」标签", false));
         rules.add(new Rule(KEY_LIB_TAB_SHORT, GROUP_LIBRARY, "隐藏「短篇」分类标签",
                 "单独隐藏书库顶栏中的「短篇」标签", false));
+        rules.add(new Rule(KEY_LIB_HIDE_AUDIO_SECTION, GROUP_LIBRARY, "隐藏「有声」推荐区块",
+                "整块隐藏书库轻小说页中的有声书推荐区块（含标题与「更多」入口）", false));
+        rules.add(new Rule(KEY_LIB_HIDE_COMIC_CARD, GROUP_LIBRARY, "隐藏「漫画」推荐卡片",
+                "整块隐藏书库轻小说页中的漫画推荐卡片（含标题与「更多」入口）", false));
 
         // 5. Novel Detail
         rules.add(new Rule(KEY_DETAIL_FLOAT_MASCOT, GROUP_DETAIL, "隐藏悬浮活动挂件",
@@ -429,6 +440,8 @@ public final class PurifySpec {
         layouts.add("sf_item_recommend_ai_banner");
         layouts.add("sf_item_recommend_hot_tags");
         layouts.add("sf_item_recommend_hot_push");
+        layouts.add("sf_item_recommend_albums_push");
+        layouts.add("sf_item_recommend_comic");
         layouts.add("sf_activity_main");
         layouts.add("main_page");
         layouts.add("main_page_normal");
@@ -513,6 +526,12 @@ public final class PurifySpec {
         }
         if ("sf_item_recommend_hot_tags".equals(layoutName)) {
             return KEY_LIB_HOT_TAGS;
+        }
+        if ("sf_item_recommend_albums_push".equals(layoutName)) {
+            return KEY_LIB_HIDE_AUDIO_SECTION;
+        }
+        if ("sf_item_recommend_comic".equals(layoutName)) {
+            return KEY_LIB_HIDE_COMIC_CARD;
         }
         if ("sf_feed_lucky_draw_item".equals(layoutName)
                 || "sf_item_feed_big_reward".equals(layoutName)) {
