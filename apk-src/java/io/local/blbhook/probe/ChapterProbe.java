@@ -55,6 +55,7 @@ public final class ChapterProbe {
     private static final Set<String> LOGGED_FONT_EVENTS = new HashSet<String>();
     private static final Map<Typeface, String> TYPEFACE_SOURCES = new IdentityHashMap<Typeface, String>();
     private static final Map<Typeface.Builder, String> BUILDER_SOURCES = new IdentityHashMap<Typeface.Builder, String>();
+    private static final Map<String, Integer> DRAW_HOOK_COUNTS = new LinkedHashMap<String, Integer>();
     private static volatile WeakReference<Activity> resumedReader = new WeakReference<Activity>(null);
     private static volatile ReaderSession activeReaderSession;
 
@@ -734,6 +735,7 @@ public final class ChapterProbe {
     }
 
     private static String installDrawHooks(XposedModule module) {
+        DRAW_HOOK_COUNTS.clear();
         int hooks = 0;
         int failures = 0;
         Class<?>[] stringText = {String.class, float.class, float.class, Paint.class};
@@ -784,13 +786,20 @@ public final class ChapterProbe {
         if (count == 0) {
             failures++;
         }
-        return "hooks=" + hooks + " failures=" + failures + " stringRun=" + stringRun;
+        return "hooks=" + hooks + " failures=" + failures + " stringRun=" + stringRun
+                + " classes=" + DRAW_HOOK_COUNTS;
     }
 
     private static int installDrawHook(XposedModule module, String name,
             Class<?>[] parameters, DrawKind kind) {
         int hooks = 0;
-        Class<?>[] canvasTypes = {Canvas.class, RecordingCanvas.class};
+        List<Class<?>> canvasTypes = new ArrayList<Class<?>>();
+        canvasTypes.add(Canvas.class);
+        canvasTypes.add(RecordingCanvas.class);
+        try {
+            canvasTypes.add(Class.forName("android.graphics.BaseCanvas"));
+        } catch (Throwable ignored) {
+        }
         for (Class<?> canvasType : canvasTypes) {
             try {
                 Method method = canvasType.getDeclaredMethod(name, parameters);
@@ -834,6 +843,9 @@ public final class ChapterProbe {
                     return result;
                 });
                 hooks++;
+                String className = canvasType.getSimpleName();
+                Integer classCount = DRAW_HOOK_COUNTS.get(className);
+                DRAW_HOOK_COUNTS.put(className, classCount == null ? 1 : classCount + 1);
             } catch (NoSuchMethodException missing) {
             } catch (Throwable error) {
                 safeError("draw hook install failed", error);
