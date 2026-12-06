@@ -7,6 +7,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.graphics.RecordingCanvas;
 import android.graphics.Typeface;
 import android.util.Log;
 import android.view.View;
@@ -742,101 +743,103 @@ public final class ChapterProbe {
                 float.class, float.class, Paint.class};
         Class<?>[] runPrefix = {String.class, int.class, int.class, int.class, int.class,
                 float.class, float.class, boolean.class, Paint.class};
-        if (installDrawHook(module, "drawText", stringText, DrawKind.TEXT)) {
-            hooks++;
-        } else {
+        int count = installDrawHook(module, "drawText", stringText, DrawKind.TEXT);
+        hooks += count;
+        if (count == 0) {
             failures++;
         }
-        if (installDrawHook(module, "drawText", sequenceText, DrawKind.TEXT_RANGE)) {
-            hooks++;
-        } else {
+        count = installDrawHook(module, "drawText", sequenceText, DrawKind.TEXT_RANGE);
+        hooks += count;
+        if (count == 0) {
             failures++;
         }
-        if (installDrawHook(module, "drawText", arrayText, DrawKind.TEXT_ARRAY)) {
-            hooks++;
-        } else {
+        count = installDrawHook(module, "drawText", arrayText, DrawKind.TEXT_ARRAY);
+        hooks += count;
+        if (count == 0) {
             failures++;
         }
-        boolean stringRun = installDrawHook(module, "drawTextRun", runPrefix, DrawKind.TEXT_RUN_RANGE);
-        if (stringRun) {
-            hooks++;
-        }
+        int stringRun = installDrawHook(module, "drawTextRun", runPrefix, DrawKind.TEXT_RUN_RANGE);
+        hooks += stringRun;
         runPrefix[0] = CharSequence.class;
-        if (installDrawHook(module, "drawTextRun", runPrefix, DrawKind.TEXT_RUN_RANGE)) {
-            hooks++;
-        } else {
+        count = installDrawHook(module, "drawTextRun", runPrefix, DrawKind.TEXT_RUN_RANGE);
+        hooks += count;
+        if (count == 0) {
             failures++;
         }
         runPrefix[0] = char[].class;
-        if (installDrawHook(module, "drawTextRun", runPrefix, DrawKind.TEXT_RUN_ARRAY)) {
-            hooks++;
-        } else {
+        count = installDrawHook(module, "drawTextRun", runPrefix, DrawKind.TEXT_RUN_ARRAY);
+        hooks += count;
+        if (count == 0) {
             failures++;
         }
         Class<?>[] bitmapXY = {Bitmap.class, float.class, float.class, Paint.class};
         Class<?>[] bitmapRects = {Bitmap.class, Rect.class, Rect.class, Paint.class};
-        if (installDrawHook(module, "drawBitmap", bitmapXY, DrawKind.BITMAP)) {
-            hooks++;
-        } else {
+        count = installDrawHook(module, "drawBitmap", bitmapXY, DrawKind.BITMAP);
+        hooks += count;
+        if (count == 0) {
             failures++;
         }
-        if (installDrawHook(module, "drawBitmap", bitmapRects, DrawKind.BITMAP)) {
-            hooks++;
-        } else {
+        count = installDrawHook(module, "drawBitmap", bitmapRects, DrawKind.BITMAP);
+        hooks += count;
+        if (count == 0) {
             failures++;
         }
         return "hooks=" + hooks + " failures=" + failures + " stringRun=" + stringRun;
     }
 
-    private static boolean installDrawHook(XposedModule module, String name,
+    private static int installDrawHook(XposedModule module, String name,
             Class<?>[] parameters, DrawKind kind) {
-        try {
-            Method method = Canvas.class.getDeclaredMethod(name, parameters);
-            module.hook(method).setId("blbhook-chapter-probe-draw-" + name + '-' + kind).intercept(chain -> {
-                Object result = chain.proceed();
-                try {
-                    ReaderSession session = currentReaderSession();
-                    if (session == null) {
-                        return result;
+        int hooks = 0;
+        Class<?>[] canvasTypes = {Canvas.class, RecordingCanvas.class};
+        for (Class<?> canvasType : canvasTypes) {
+            try {
+                Method method = canvasType.getDeclaredMethod(name, parameters);
+                module.hook(method).setId("blbhook-chapter-probe-draw-" + canvasType.getSimpleName()
+                        + '-' + name + '-' + kind).intercept(chain -> {
+                    Object result = chain.proceed();
+                    try {
+                        ReaderSession session = currentReaderSession();
+                        if (session == null) {
+                            return result;
+                        }
+                        Paint paint = (Paint) chain.getArg(parameters.length - 1);
+                        switch (kind) {
+                            case TEXT:
+                                session.census.addText((String) chain.getArg(0), paint);
+                                break;
+                            case TEXT_RANGE:
+                            case TEXT_RUN_RANGE:
+                                session.census.addText((CharSequence) chain.getArg(0),
+                                        ((Number) chain.getArg(1)).intValue(),
+                                        ((Number) chain.getArg(2)).intValue(), paint);
+                                break;
+                            case TEXT_ARRAY:
+                                session.census.addText((char[]) chain.getArg(0),
+                                        ((Number) chain.getArg(1)).intValue(),
+                                        ((Number) chain.getArg(1)).intValue()
+                                                + ((Number) chain.getArg(2)).intValue(), paint);
+                                break;
+                            case TEXT_RUN_ARRAY:
+                                session.census.addText((char[]) chain.getArg(0),
+                                        ((Number) chain.getArg(1)).intValue(),
+                                        ((Number) chain.getArg(2)).intValue(), paint);
+                                break;
+                            case BITMAP:
+                                session.census.addBitmap(paint);
+                                break;
+                        }
+                    } catch (Throwable error) {
+                        safeError("draw observation failed", error);
                     }
-                    Paint paint = (Paint) chain.getArg(parameters.length - 1);
-                    switch (kind) {
-                        case TEXT:
-                            session.census.addText((String) chain.getArg(0), paint);
-                            break;
-                        case TEXT_RANGE:
-                        case TEXT_RUN_RANGE:
-                            session.census.addText((CharSequence) chain.getArg(0),
-                                    ((Number) chain.getArg(1)).intValue(),
-                                    ((Number) chain.getArg(2)).intValue(), paint);
-                            break;
-                        case TEXT_ARRAY:
-                            session.census.addText((char[]) chain.getArg(0),
-                                    ((Number) chain.getArg(1)).intValue(),
-                                    ((Number) chain.getArg(1)).intValue()
-                                            + ((Number) chain.getArg(2)).intValue(), paint);
-                            break;
-                        case TEXT_RUN_ARRAY:
-                            session.census.addText((char[]) chain.getArg(0),
-                                    ((Number) chain.getArg(1)).intValue(),
-                                    ((Number) chain.getArg(2)).intValue(), paint);
-                            break;
-                        case BITMAP:
-                            session.census.addBitmap(paint);
-                            break;
-                    }
-                } catch (Throwable error) {
-                    safeError("draw observation failed", error);
-                }
-                return result;
-            });
-            return true;
-        } catch (NoSuchMethodException missing) {
-            return false;
-        } catch (Throwable error) {
-            safeError("draw hook install failed", error);
-            return false;
+                    return result;
+                });
+                hooks++;
+            } catch (NoSuchMethodException missing) {
+            } catch (Throwable error) {
+                safeError("draw hook install failed", error);
+            }
         }
+        return hooks;
     }
 
     private static ReaderSession currentReaderSession() {
