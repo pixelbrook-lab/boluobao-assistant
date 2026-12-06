@@ -51,6 +51,10 @@ public final class ChapterProbeTest {
                 + "cjkExtBPlus=0 privateUse=1 otherNonAscii=0 asciiPm=692 cjkUnifiedPm=77 cjkExtAPm=154");
         assertContains(chapterJoined, "htmlImg=1 htmlP=1 distinctExtA=2");
         assertNotContains(chapterJoined, "DO_NOT_LOG");
+        List<String> charCount = ChapterProbe.chapterSchemaLines(
+                "{\"status\":200,\"data\":{\"charCount\":2345,\"title\":\"DO_NOT_LOG\"}}");
+        assertContains(String.join("\n", charCount), "[CHAP-PROBE] charCount=2345");
+        assertNotContains(String.join("\n", charCount), "DO_NOT_LOG");
 
         StackTraceElement[] stack = new StackTraceElement[] {
                 new StackTraceElement("android.graphics.Typeface", "createFromAsset", null, -1),
@@ -137,7 +141,23 @@ public final class ChapterProbeTest {
         assertEquals("true", Boolean.toString(ChapterProbe.isRuntimeDrawMethod("drawPicture")));
         assertEquals("false", Boolean.toString(ChapterProbe.isRuntimeDrawMethod("drawPosText")));
         assertEquals("false", Boolean.toString(ChapterProbe.isRuntimeDrawMethod("drawRenderNode")));
-        System.out.println("PASS ChapterProbeTest: data schema, ranges, stack, shelf schema, draw census/filter");
+
+        assertEquals("true", Boolean.toString(ChapterProbe.isAccessMethodName("getChapterContent")));
+        assertEquals("true", Boolean.toString(ChapterProbe.isAccessMethodName("decodeText")));
+        assertEquals("false", Boolean.toString(ChapterProbe.isAccessMethodName("getLayoutHeight")));
+        assertEquals("true", Boolean.toString(ChapterProbe.isLayoutMemberName("reloadChapter")));
+        assertEquals("true", Boolean.toString(ChapterProbe.isLayoutMemberName("mPaint")));
+        assertEquals("false", Boolean.toString(ChapterProbe.isLayoutMemberName("toString")));
+        String accessCensus = ChapterProbe.accessTextCensus("中".repeat(200));
+        assertContains(accessCensus, "len=200");
+        assertContains(accessCensus, "cjkUnifiedPm=1000 cjkExtAPm=0 privateUsePm=0");
+        assertNotContains(accessCensus, "中");
+        assertEquals("gzip", ChapterProbe.byteHeuristic(new byte[] {0x1f, (byte) 0x8b, 0, 0}));
+        assertEquals("zlib", ChapterProbe.byteHeuristic(new byte[] {0x78, (byte) 0x9c, 0, 0}));
+        assertEquals("utf8-cjk", ChapterProbe.byteHeuristic("中".repeat(100)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertEquals("other", ChapterProbe.byteHeuristic(new byte[200]));
+        System.out.println("PASS ChapterProbeTest: data schema, ranges, stack, draw census, access heuristics");
     }
 
     private static void assertContains(String actual, String expected) {
