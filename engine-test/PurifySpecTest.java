@@ -34,26 +34,43 @@ public final class PurifySpecTest {
             assertTrue(!r.title.contains("BLBHook") && !r.subtitle.contains("BLBHook"),
                     "stale BLBHook display name in rule: " + r.key);
         }
-        assertTrue(PurifySpec.rules().size() == 67,
-                "expected 67 rules, got " + PurifySpec.rules().size());
+        assertTrue(PurifySpec.rules().size() == 68,
+                "expected 68 rules, got " + PurifySpec.rules().size());
 
-        // Verify v0.5.0 rules and defaults
+        // Verify v0.5.0 / v0.6.3 rules and defaults
         assertRule(PurifySpec.KEY_POPUP_SIGN_PROMO, PurifySpec.GROUP_POPUP, true);
         assertRule(PurifySpec.KEY_POPUP_SIGN_DIALOG, PurifySpec.GROUP_POPUP, false);
+        assertRule(PurifySpec.KEY_NAV_BEAUTIFY, PurifySpec.GROUP_NAV, false);
         assertRule(PurifySpec.KEY_READER_SHARE_GUIDE, PurifySpec.GROUP_READER, true);
         assertRule(PurifySpec.KEY_LIB_TAB_NOVEL, PurifySpec.GROUP_LIBRARY, false);
         assertRule(PurifySpec.KEY_LIB_TAB_COMIC, PurifySpec.GROUP_LIBRARY, false);
         assertRule(PurifySpec.KEY_LIB_TAB_AUDIO, PurifySpec.GROUP_LIBRARY, false);
         assertRule(PurifySpec.KEY_LIB_TAB_SHORT, PurifySpec.GROUP_LIBRARY, false);
 
-        // Verify v0.5.0+ watched layouts & whole-item collapse rule mapping
+        // Verify v0.5.0+ / v0.6.3 watched layouts & whole-item collapse rule mapping
         String[] watched = new String[] {
                 "layout_sign_dialog",
                 "sf_item_album_index_ad",
                 "sf_item_short_novel_index_ad",
                 "sf_item_chatnovel_index_ad",
                 "sf_item_recommend_ai_banner",
-                "blb_reader_fragment_menu_click_tips"
+                "blb_reader_fragment_menu_click_tips",
+                "sf_activity_main",
+                "main_page",
+                "main_page_normal",
+                "main_page_diy",
+                "sf_activity_novel_listdetail",
+                "dy_cn_activity_chat_novel_detail",
+                "sf_novel_detail_item",
+                "sf_bookdetail_top_layout",
+                "dy_sf_detail_danmaku_item_layout",
+                "sf_fragment_feed_view_page",
+                "blb_reader_fragment_reading",
+                "blb_reader_fragment_layout_page_last",
+                "blb_reader_fragment_layout_page_last2",
+                "dy_blb_reader_fragment_layout_page_last",
+                "sf_comic_reader_layout_page_last",
+                "sf_activity_search_book_list"
         };
         for (String layout : watched) {
             assertTrue(PurifySpec.isWatchedLayout(layout), "expected watched layout: " + layout);
@@ -66,6 +83,12 @@ public final class PurifySpecTest {
                 PurifySpec.collapseRuleForWatchedLayout("sf_item_recommend_ai_banner")), "ai banner collapse map");
         assertTrue(PurifySpec.KEY_LIB_HOT_TAGS.equals(
                 PurifySpec.collapseRuleForWatchedLayout("sf_item_recommend_hot_tags")), "hot tags collapse map");
+        assertTrue(PurifySpec.KEY_DETAIL_ACT_BANNERS.equals(
+                PurifySpec.collapseRuleForWatchedLayout("sf_detail_act_pushes_layout")), "detail act pushes collapse map");
+        assertTrue(PurifySpec.KEY_DETAIL_SUPPORTER_TICKER.equals(
+                PurifySpec.collapseRuleForWatchedLayout("sf_detail_danmaku_item_layout")), "detail ticker collapse map");
+        assertTrue(PurifySpec.collapseRuleForWatchedLayout("dy_sf_detail_danmaku_item_layout") == null,
+                "dy detail danmaku shares lltMenutTab and must NOT collapse root");
         assertTrue(PurifySpec.collapseRuleForWatchedLayout("sf_item_recommend_hot_push") == null,
                 "hot push must NOT collapse whole item");
     }

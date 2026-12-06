@@ -63,7 +63,7 @@ import io.local.blbhook.sfacg.BgScheduleMath;
  * light/dark palette and restores host window bars, focus, and purifier state cleanly on close.
  */
 public final class SettingsSheet {
-    public static final String MODULE_VERSION = "0.6.2";
+    public static final String MODULE_VERSION = "0.6.3";
     public static final String HOST_VERSION = "5.2.96";
 
     private static final String TAG = "BLBHook";
