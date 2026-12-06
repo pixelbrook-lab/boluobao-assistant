@@ -23,6 +23,14 @@ public interface Bridge {
 
     void setBgSigninMinutes(int minutesFromMidnight);
 
+    boolean isBgJitterEnabled();
+
+    void setBgJitterEnabled(boolean v);
+
+    int getBgRetryCount();
+
+    void setBgRetryCount(int v);
+
     String getNextBgScheduleSummary();
 
     boolean isBgNotifyEnabled();

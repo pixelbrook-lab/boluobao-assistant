@@ -154,12 +154,35 @@ public final class SigninService implements Bridge {
     }
 
     @Override
+    public boolean isBgJitterEnabled() {
+        return Prefs.getBoolean(Prefs.BG_JITTER, false);
+    }
+
+    @Override
+    public void setBgJitterEnabled(boolean value) {
+        Prefs.putBoolean(Prefs.BG_JITTER, value);
+        BgSigninWorker.syncSchedule(application);
+    }
+
+    @Override
+    public int getBgRetryCount() {
+        return BgScheduleMath.sanitizeRetryCount(Prefs.getInt(Prefs.BG_RETRY_MAX, 1));
+    }
+
+    @Override
+    public void setBgRetryCount(int value) {
+        Prefs.putInt(Prefs.BG_RETRY_MAX, BgScheduleMath.sanitizeRetryCount(value));
+        BgSigninWorker.syncSchedule(application);
+    }
+
+    @Override
     public String getNextBgScheduleSummary() {
         if (!isAutoSigninEnabled() || !isBgSigninEnabled()) {
             return "已暂停后台定时签到";
         }
-        return "下次计划：" + BgScheduleMath.describeNextTrigger(
+        String summary = "下次计划：" + BgScheduleMath.describeNextTrigger(
                 System.currentTimeMillis(), getBgSigninMinutes(), BgSigninWorker.isDoneToday());
+        return isBgJitterEnabled() ? summary + " · 随机延迟0–30分钟" : summary;
     }
 
     @Override
@@ -452,6 +475,7 @@ public final class SigninService implements Bridge {
                         notifyTitle = "菠萝包助手 自动签到已暂停";
                         notifyText = "触发接口风控，请打开菠萝包手动签到";
                     } else if (result.outcome() == SigninEngine.Outcome.NETWORK_ERROR
+                            || result.outcome() == SigninEngine.Outcome.HTTP_ERROR
                             || result.outcome() == SigninEngine.Outcome.MAINTENANCE) {
                         Prefs.putString(Prefs.LAST_ATTEMPT_DATE, "");
                         shouldRetry = true;
@@ -461,7 +485,8 @@ public final class SigninService implements Bridge {
                     recordResult(outcome, safeMessage(error.getMessage()));
                     info("Background sign-in failed: " + outcome + " http=" + error.httpCode()
                             + " error=" + error.errorCode());
-                    if (outcome == SigninEngine.Outcome.NETWORK_ERROR) {
+                    if (outcome == SigninEngine.Outcome.NETWORK_ERROR
+                            || outcome == SigninEngine.Outcome.HTTP_ERROR) {
                         if (attemptedSignin) {
                             Prefs.putString(Prefs.LAST_ATTEMPT_DATE, "");
                         }

@@ -11,7 +11,8 @@ public final class BgScheduleMathTest {
         testNextTriggerBeforeSlot();
         testNextTriggerAfterSlotAndDoneToday();
         testLeadTimeAndBoundaries();
-        System.out.println("PASS BgScheduleMathTest: sanitize/presets/before/after/doneToday/maintenance-clamp/boundaries");
+        testJitterAndRetryPolicy();
+        System.out.println("PASS BgScheduleMathTest: sanitize/presets/before/after/doneToday/maintenance-clamp/boundaries/jitter/retry-policy");
     }
 
     private static void testSanitizeAndPresets() {
@@ -81,6 +82,57 @@ public final class BgScheduleMathTest {
         // Non-preset value snaps to DEFAULT_MINUTES (08:00)
         assertEquals(BgScheduleMath.DEFAULT_MINUTES, BgScheduleMath.nextPresetMinutes(8 * 60 + 30),
                 "non-preset snaps to default 08:00");
+    }
+
+    private static void testJitterAndRetryPolicy() {
+        long now = utc8(2026, 12, 6, 1, 30, 0);
+        long base = utc8(2026, 12, 6, 8, 0, 0);
+        assertEquals(base, BgScheduleMath.nextTriggerMillis(now, 8 * 60, false, false, 30),
+                "jitter disabled ignores supplied random value");
+        assertEquals(base, BgScheduleMath.nextTriggerMillis(now, 8 * 60, false, true, 0),
+                "zero jitter");
+        assertEquals(utc8(2026, 12, 6, 8, 30, 0),
+                BgScheduleMath.nextTriggerMillis(now, 8 * 60, false, true, 30),
+                "thirty-minute inclusive upper bound");
+        assertEquals(utc8(2026, 12, 6, 8, 30, 0),
+                BgScheduleMath.nextTriggerMillis(now, 8 * 60, false, true, 99),
+                "excess jitter clamped");
+        assertEquals(base, BgScheduleMath.nextTriggerMillis(now, 8 * 60, false, true, -5),
+                "negative jitter clamped");
+
+        long lateNow = utc8(2026, 12, 6, 22, 0, 0);
+        assertEquals(utc8(2026, 12, 7, 1, 0, 0),
+                BgScheduleMath.nextTriggerMillis(lateNow, 23 * 60 + 40, false, true, 10),
+                "23:50 jitter target moves to next 01:00");
+        assertEquals(utc8(2026, 12, 7, 1, 0, 0),
+                BgScheduleMath.nextTriggerMillis(lateNow, 23 * 60 + 55, false, false, 0),
+                "post-23:50 daily target moves to next 01:00");
+
+        long retryNow = utc8(2026, 12, 6, 12, 0, 0);
+        assertEquals(utc8(2026, 12, 6, 12, 2, 0),
+                BgScheduleMath.nextRetryMillis(retryNow, 0, 1, "NETWORK_ERROR"),
+                "first retry after exactly two minutes");
+        assertEquals(utc8(2026, 12, 6, 12, 2, 0),
+                BgScheduleMath.nextRetryMillis(retryNow, 0, 3, "HTTP_ERROR"),
+                "HTTP failure is retryable");
+        assertEquals(-1L, BgScheduleMath.nextRetryMillis(retryNow, 1, 1, "NETWORK_ERROR"),
+                "configured retry count respected");
+        assertEquals(-1L, BgScheduleMath.nextRetryMillis(retryNow, 0, 0, "NETWORK_ERROR"),
+                "zero disables retry");
+        assertEquals(-1L, BgScheduleMath.nextRetryMillis(retryNow, 0, 3, "SESSION_INVALID"),
+                "session invalid never retries");
+        assertEquals(-1L, BgScheduleMath.nextRetryMillis(retryNow, 0, 3, "RISK_CONTROL"),
+                "risk control never retries");
+        assertEquals(utc8(2026, 12, 7, 1, 0, 0),
+                BgScheduleMath.nextRetryMillis(utc8(2026, 12, 6, 23, 48, 30), 0, 1, "NETWORK_ERROR"),
+                "late retry moves past forbidden window without short spacing");
+        assertEquals(utc8(2026, 12, 6, 1, 0, 0),
+                BgScheduleMath.nextRetryMillis(utc8(2026, 12, 6, 0, 10, 0), 0, 1, "NETWORK_ERROR"),
+                "maintenance retry moves to 01:00");
+        assertEquals(0, BgScheduleMath.sanitizeRetryCount(-1), "negative retry count");
+        assertEquals(0, BgScheduleMath.sanitizeRetryCount(0), "zero retry count");
+        assertEquals(3, BgScheduleMath.sanitizeRetryCount(3), "three retries");
+        assertEquals(3, BgScheduleMath.sanitizeRetryCount(9), "retry count capped");
     }
 
     private static long utc8(int year, int month, int day, int hour, int minute, int second) {

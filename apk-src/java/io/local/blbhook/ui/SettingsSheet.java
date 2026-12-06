@@ -96,6 +96,9 @@ public final class SettingsSheet {
     private final View bgTimeRow;
     private TextView bgTimeSubtitle;
     private TextView bgTimePill;
+    private final Switch bgJitterSwitch;
+    private final View bgRetryRow;
+    private TextView bgRetryPill;
     private final Switch bgNotifySwitch;
     private TextView bgTestButton;
     private final Switch purifyMasterSwitch;
@@ -228,6 +231,13 @@ public final class SettingsSheet {
         signinSwitches.addView(hairline());
         bgTimeRow = buildBgTimeRow();
         signinSwitches.addView(bgTimeRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        signinSwitches.addView(hairline());
+        bgJitterSwitch = addSwitchRow(signinSwitches, "随机延迟（0–30 分钟）",
+                "后台签到在计划时间后随机延迟执行", 15f);
+        signinSwitches.addView(hairline());
+        bgRetryRow = buildBgRetryRow();
+        signinSwitches.addView(bgRetryRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         signinSwitches.addView(hairline());
         bgNotifySwitch = addSwitchRow(signinSwitches, "后台签到结果通知",
@@ -734,6 +744,37 @@ public final class SettingsSheet {
         return row;
     }
 
+    private View buildBgRetryRow() {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(theme.dp(54));
+        row.setPadding(theme.dp(16), theme.dp(8), theme.dp(14), theme.dp(8));
+        row.setClickable(true);
+        row.setForeground(ripple(0x22FF403A, theme.radiusCard));
+
+        LinearLayout texts = new LinearLayout(activity);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView titleView = label("失败自动重试次数", 15f, theme.textPrimary, false);
+        TextView subtitle = label("网络/HTTP 失败后重试，至少间隔 2 分钟", 12f, theme.textSecondary, false);
+        subtitle.setMaxLines(2);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = theme.dp(2);
+        texts.addView(titleView);
+        texts.addView(subtitle, subLp);
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        bgRetryPill = label("1 次", 13f, theme.brand, true);
+        bgRetryPill.setPadding(theme.dp(12), theme.dp(5), theme.dp(12), theme.dp(5));
+        bgRetryPill.setBackground(rounded(theme.paleAccent, theme.dp(12)));
+        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillLp.leftMargin = theme.dp(8);
+        row.addView(bgRetryPill, pillLp);
+        return row;
+    }
+
     private View buildBgTestRow() {
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1120,6 +1161,40 @@ public final class SettingsSheet {
                 Toasts.show(activity, "后台签到时间已设为每天 " + BgScheduleMath.formatHm(nextMinutes));
             }
         });
+        bgJitterSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton button, boolean isChecked) {
+                if (suppressSwitch) {
+                    return;
+                }
+                Bridge current = bridge;
+                if (current == null) {
+                    return;
+                }
+                try {
+                    current.setBgJitterEnabled(isChecked);
+                    refreshBgScheduleRow(current);
+                } catch (RuntimeException ex) {
+                    Log.w(TAG, "setBgJitterEnabled failed", ex);
+                    suppressSwitch = true;
+                    button.setChecked(!isChecked);
+                    suppressSwitch = false;
+                }
+            }
+        });
+        bgRetryRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Bridge current = bridge;
+                if (current == null) {
+                    return;
+                }
+                int next = (current.getBgRetryCount() + 1) % 4;
+                current.setBgRetryCount(next);
+                refreshBgScheduleRow(current);
+                Toasts.show(activity, next == 0 ? "已关闭失败自动重试" : "失败自动重试次数：" + next);
+            }
+        });
         bgNotifySwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(CompoundButton button, boolean isChecked) {
@@ -1321,6 +1396,11 @@ public final class SettingsSheet {
             Log.w(TAG, "isBgSigninEnabled failed", ex);
         }
         try {
+            bgJitterSwitch.setChecked(source.isBgJitterEnabled());
+        } catch (RuntimeException ex) {
+            Log.w(TAG, "isBgJitterEnabled failed", ex);
+        }
+        try {
             bgNotifySwitch.setChecked(source.isBgNotifyEnabled());
         } catch (RuntimeException ex) {
             Log.w(TAG, "isBgNotifyEnabled failed", ex);
@@ -1337,6 +1417,8 @@ public final class SettingsSheet {
             bgTimeRow.setAlpha(active ? 1f : 0.55f);
             bgTimePill.setText(BgScheduleMath.formatHm(source.getBgSigninMinutes()));
             bgTimeSubtitle.setText(source.getNextBgScheduleSummary() + " · 点击切换时段");
+            bgRetryPill.setText(source.getBgRetryCount() + " 次");
+            bgRetryRow.setAlpha(active ? 1f : 0.55f);
         } catch (RuntimeException ex) {
             Log.w(TAG, "refreshBgScheduleRow failed", ex);
         }
@@ -1486,6 +1568,8 @@ public final class SettingsSheet {
         claimSwitch.setOnCheckedChangeListener(null);
         bgSigninSwitch.setOnCheckedChangeListener(null);
         bgTimeRow.setOnClickListener(null);
+        bgJitterSwitch.setOnCheckedChangeListener(null);
+        bgRetryRow.setOnClickListener(null);
         bgNotifySwitch.setOnCheckedChangeListener(null);
         if (bgTestButton != null) {
             bgTestButton.setOnClickListener(null);

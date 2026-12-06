@@ -21,6 +21,7 @@ import android.os.Looper;
 import android.util.Log;
 
 import java.lang.reflect.Method;
+import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.libxposed.api.XposedModule;
@@ -49,7 +50,6 @@ public final class BgSigninWorker {
     public static final String EXTRA_BG_SIGNIN = "blbhook_bg_signin";
     public static final String EXTRA_BG_FORCE_STATUS = "blbhook_bg_force_status";
     private static final long JOB_WINDOW_MS = 30L * 60L * 1000L;
-    private static final long RETRY_DELAY_MS = 30L * 60L * 1000L;
     private static final long RECEIVER_TIMEOUT_MS = 8_500L;
 
     private static final AtomicBoolean JOB_HOOKED = new AtomicBoolean(false);
@@ -58,6 +58,7 @@ public final class BgSigninWorker {
     private static final AtomicBoolean STARTUP_SYNC_POSTED = new AtomicBoolean(false);
     private static final AtomicBoolean SCHEDULED_IN_PROCESS = new AtomicBoolean(false);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final Random RANDOM = new Random();
 
     private BgSigninWorker() {
     }
@@ -214,9 +215,12 @@ public final class BgSigninWorker {
                 Prefs.getInt(Prefs.BG_SIGNIN_MINUTES, BgScheduleMath.DEFAULT_MINUTES));
         boolean doneToday = isDoneToday();
         long now = System.currentTimeMillis();
-        long triggerAt = BgScheduleMath.nextTriggerMillis(now, minutes, doneToday);
+        boolean jitter = Prefs.getBoolean(Prefs.BG_JITTER, false);
+        int jitterMinutes = jitter ? RANDOM.nextInt(BgScheduleMath.MAX_JITTER_MINUTES + 1) : 0;
+        long triggerAt = BgScheduleMath.nextTriggerMillis(now, minutes, doneToday, jitter, jitterMinutes);
         long delayMs = Math.max(60_000L, triggerAt - now);
-        scheduleJobAndAlarm(app, triggerAt, delayMs, "daily(" + BgScheduleMath.formatHm(minutes) + ")");
+        scheduleJobAndAlarm(app, triggerAt, delayMs, "daily(" + BgScheduleMath.formatHm(minutes)
+                + (jitter ? "+random(" + jitterMinutes + "m)" : "") + ")");
     }
 
     public static void scheduleRetry(Context context) {
@@ -232,14 +236,18 @@ public final class BgSigninWorker {
         String today = SigninEngine.todayUtc8();
         int retries = today.equals(Prefs.getString(Prefs.BG_RETRY_DATE, ""))
                 ? Prefs.getInt(Prefs.BG_RETRY_COUNT, 0) : 0;
-        if (retries >= 3) {
+        int maximum = BgScheduleMath.sanitizeRetryCount(Prefs.getInt(Prefs.BG_RETRY_MAX, 1));
+        long now = System.currentTimeMillis();
+        long triggerAt = BgScheduleMath.nextRetryMillis(now, retries, maximum,
+                Prefs.getString(Prefs.LAST_OUTCOME, ""));
+        if (triggerAt < 0L) {
             syncSchedule(app);
             return;
         }
         Prefs.putString(Prefs.BG_RETRY_DATE, today);
         Prefs.putInt(Prefs.BG_RETRY_COUNT, retries + 1);
-        long triggerAt = System.currentTimeMillis() + RETRY_DELAY_MS;
-        scheduleJobAndAlarm(app, triggerAt, RETRY_DELAY_MS, "retry#" + (retries + 1));
+        long delayMs = Math.max(BgScheduleMath.MIN_RETRY_GAP_MS, triggerAt - now);
+        scheduleJobAndAlarm(app, triggerAt, delayMs, "retry#" + (retries + 1) + "/" + maximum);
     }
 
     public static void resetRetryCount() {

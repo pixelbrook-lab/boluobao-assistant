@@ -23,6 +23,8 @@ public final class Prefs {
     public static final String BG_NOTIFY = "bg_notify";
     public static final String BG_RETRY_DATE = "bg_retry_date";
     public static final String BG_RETRY_COUNT = "bg_retry_count";
+    public static final String BG_JITTER = "bg_jitter";
+    public static final String BG_RETRY_MAX = "bg_retry_max";
     public static final String DEBUG = "debug";
 
     private static volatile Context appContext;

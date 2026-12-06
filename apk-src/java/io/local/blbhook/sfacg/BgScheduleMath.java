@@ -19,6 +19,8 @@ public final class BgScheduleMath {
             12 * 60,      // 12:00
             20 * 60       // 20:00
     };
+    public static final int MAX_JITTER_MINUTES = 30;
+    public static final long MIN_RETRY_GAP_MS = 2L * 60L * 1000L;
     private static final long MIN_LEAD_MS = 60_000L;
 
     private BgScheduleMath() {
@@ -70,6 +72,50 @@ public final class BgScheduleMath {
             cal.add(Calendar.DAY_OF_MONTH, 1);
         }
         return cal.getTimeInMillis();
+    }
+
+    public static long nextTriggerMillis(long nowMillis, int minutesFromMidnight, boolean doneToday,
+                                         boolean jitterEnabled, int jitterMinutes) {
+        long base = nextTriggerMillis(nowMillis, minutesFromMidnight, doneToday);
+        if (!jitterEnabled) {
+            return moveOutsideForbiddenWindow(base);
+        }
+        int jitter = Math.max(0, Math.min(MAX_JITTER_MINUTES, jitterMinutes));
+        return moveOutsideForbiddenWindow(base + jitter * 60_000L);
+    }
+
+    public static long nextRetryMillis(long nowMillis, int retriesAlready, int maxRetries,
+                                       String outcome) {
+        int maximum = sanitizeRetryCount(maxRetries);
+        if (retriesAlready >= maximum || "SESSION_INVALID".equals(outcome)
+                || "RISK_CONTROL".equals(outcome)) {
+            return -1L;
+        }
+        return moveOutsideForbiddenWindow(nowMillis + MIN_RETRY_GAP_MS);
+    }
+
+    public static int sanitizeRetryCount(int retries) {
+        return Math.max(0, Math.min(3, retries));
+    }
+
+    private static long moveOutsideForbiddenWindow(long targetMillis) {
+        Calendar target = Calendar.getInstance(UTC8);
+        target.setTimeInMillis(targetMillis);
+        int hour = target.get(Calendar.HOUR_OF_DAY);
+        int minute = target.get(Calendar.MINUTE);
+        if (hour == 0) {
+            target.set(Calendar.HOUR_OF_DAY, 1);
+            target.set(Calendar.MINUTE, 0);
+            target.set(Calendar.SECOND, 0);
+            target.set(Calendar.MILLISECOND, 0);
+        } else if (hour == 23 && minute >= 50) {
+            target.add(Calendar.DAY_OF_MONTH, 1);
+            target.set(Calendar.HOUR_OF_DAY, 1);
+            target.set(Calendar.MINUTE, 0);
+            target.set(Calendar.SECOND, 0);
+            target.set(Calendar.MILLISECOND, 0);
+        }
+        return target.getTimeInMillis();
     }
 
     public static String describeNextTrigger(long nowMillis, int minutesFromMidnight, boolean doneToday) {
