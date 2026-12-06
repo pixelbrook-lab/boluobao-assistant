@@ -59,6 +59,7 @@ public final class ChapterProbe {
     private static final Map<String, Integer> DRAW_HOOK_COUNTS = new LinkedHashMap<String, Integer>();
     private static volatile WeakReference<Activity> resumedReader = new WeakReference<Activity>(null);
     private static volatile ReaderSession activeReaderSession;
+    private static volatile long shelfTraceUntilMs;
 
     private ChapterProbe() {
     }
@@ -137,6 +138,13 @@ public final class ChapterProbe {
             return;
         }
         String path = uri.getPath();
+        long now = System.currentTimeMillis();
+        if ("/user/Pockets".equalsIgnoreCase(path)) {
+            shelfTraceUntilMs = now + 15_000L;
+        }
+        if (now <= shelfTraceUntilMs) {
+            Log.i(TAG, "[SHELF-PATH] " + safeRequestTarget(URI.create(uri.getRawPath())));
+        }
         Matcher chapterMatcher = path == null ? null : CHAP_PATH.matcher(path);
         Matcher shelfMatcher = path == null ? null : SHELF_PATH.matcher(path);
         boolean isChapter = chapterMatcher != null && chapterMatcher.find();
@@ -154,8 +162,28 @@ public final class ChapterProbe {
             Log.i(TAG, "[CHAP-PROBE] path=/Chaps/" + maskId(id) + " http=" + code + " bytes=" + bytes);
             inspectChapterJson(body);
         } else {
+            String rawQuery = uri.getRawQuery();
+            String safeFlag = "absent";
+            if (rawQuery != null && rawQuery.startsWith("withUnreadCount")) {
+                String value = rawQuery.contains("=") ? rawQuery.split("=", 2)[1] : "";
+                if (value.isEmpty() || "true".equals(value) || "false".equals(value)) {
+                    safeFlag = value.isEmpty() ? "empty" : value;
+                }
+            }
+            String safeExpand = "absent";
+            if (rawQuery != null && rawQuery.startsWith("expand")) {
+                int equals = rawQuery.indexOf('=');
+                String value = equals >= 0 ? rawQuery.substring(equals + 1) : "";
+                if (value.isEmpty() || value.matches("[A-Za-z,._-]{1,200}")) {
+                    safeExpand = value.isEmpty() ? "empty" : value;
+                }
+            }
+            if ("/user/Pockets".equalsIgnoreCase(path)) {
+                safeExpand += " raw=" + (rawQuery == null ? "null" : "len" + rawQuery.length());
+            }
             Log.i(TAG, "[SHELF-PROBE] path=/user/" + shelfMatcher.group(1)
-                    + " http=" + code + " bytes=" + bytes);
+                    + " query=" + safeRequestTarget(uri) + " unreadFlag=" + safeFlag
+                    + " expand=" + safeExpand + " http=" + code + " bytes=" + bytes);
             for (String line : shelfSchemaLines(body)) {
                 Log.i(TAG, line);
             }
@@ -394,8 +422,31 @@ public final class ChapterProbe {
             }
         } else if (data instanceof List) {
             appendArraySchema(lines, "data", (List<?>) data);
+            appendPocketExpansions(lines, (List<?>) data);
         }
         return lines;
+    }
+
+    private static void appendPocketExpansions(List<String> lines, List<?> pockets) {
+        for (int i = 0; i < pockets.size(); i++) {
+            Object pocket = pockets.get(i);
+            if (!(pocket instanceof Map)) {
+                continue;
+            }
+            Object expand = ((Map<?, ?>) pocket).get("expand");
+            if (!(expand instanceof Map)) {
+                continue;
+            }
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) expand).entrySet()) {
+                String key = String.valueOf(entry.getKey());
+                Object value = entry.getValue();
+                String label = "data[" + i + "].expand." + key;
+                lines.add("[SHELF-PROBE] " + label + ".type=" + typeName(value));
+                if (value instanceof List) {
+                    appendArraySchema(lines, label, (List<?>) value);
+                }
+            }
+        }
     }
 
     private static void appendKeyNames(StringBuilder out, Map<?, ?> map) {
@@ -419,7 +470,8 @@ public final class ChapterProbe {
         if (!(first instanceof Map)) {
             return;
         }
-        for (Map.Entry<?, ?> entry : ((Map<?, ?>) first).entrySet()) {
+        Map<?, ?> firstMap = (Map<?, ?>) first;
+        for (Map.Entry<?, ?> entry : firstMap.entrySet()) {
             String key = String.valueOf(entry.getKey());
             Object value = entry.getValue();
             StringBuilder field = new StringBuilder("[SHELF-PROBE] ")
@@ -437,6 +489,18 @@ public final class ChapterProbe {
                 field.append(" value=").append(value);
             }
             lines.add(field.toString());
+        }
+        Object expand = firstMap.get("expand");
+        if (expand instanceof Map) {
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) expand).entrySet()) {
+                String key = String.valueOf(entry.getKey());
+                Object value = entry.getValue();
+                lines.add("[SHELF-PROBE] " + label + ".first.expand key=" + key
+                        + " type=" + typeName(value));
+                if (value instanceof List) {
+                    appendArraySchema(lines, label + ".first.expand." + key, (List<?>) value);
+                }
+            }
         }
     }
 

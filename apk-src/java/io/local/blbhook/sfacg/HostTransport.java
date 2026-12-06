@@ -7,7 +7,6 @@ import java.lang.reflect.Method;
 import java.util.Collections;
 
 import io.local.blbhook.HostHooks;
-import io.local.blbhook.Mask;
 
 public final class HostTransport implements SfTransport {
     private static final String[] LIFTED_HEADERS = {
@@ -81,7 +80,6 @@ public final class HostTransport implements SfTransport {
                 String text = responseBody == null ? "" : String.valueOf(accessors.string.invoke(responseBody));
                 debug("host transport (" + (snapshot != null ? "snapshot" : "direct")
                         + ") method=" + method + " path=" + pathAndQuery + " http=" + code);
-                debug("response path=" + pathAndQuery + " json=" + Mask.json(text));
                 return SfClient.Response.create(code, text,
                         Collections.<String, java.util.List<String>>emptyMap(), null);
             } finally {

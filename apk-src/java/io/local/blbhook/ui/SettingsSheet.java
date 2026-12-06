@@ -42,6 +42,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.WeakHashMap;
 
+import io.local.blbhook.ShelfExportService;
 import io.local.blbhook.purify.PopupBlocker;
 import io.local.blbhook.purify.PurifySpec;
 import io.local.blbhook.sfacg.BgScheduleMath;
@@ -101,6 +102,8 @@ public final class SettingsSheet {
     private TextView purifySummaryView;
     private TextView resetPurifyBtn;
     private final LinearLayout groupsContainer;
+    private final LinearLayout exportProgressRow;
+    private final TextView exportProgressText;
     private final List<GroupHolder> groupHolders = new ArrayList<GroupHolder>();
     private final Map<String, Switch> ruleSwitches = new HashMap<String, Switch>();
     private final View aboutRow;
@@ -254,6 +257,39 @@ public final class SettingsSheet {
         column.addView(groupsContainer, inset(ViewGroup.LayoutParams.WRAP_CONTENT));
         column.addView(spacer(theme.dp(14)));
 
+        LinearLayout backupCard = new LinearLayout(activity);
+        backupCard.setOrientation(LinearLayout.VERTICAL);
+        backupCard.setBackground(rounded(theme.cardBackground, theme.radiusCard));
+        clipRound(backupCard, theme.radiusCard);
+        TextView backupTitle = label("阅读与备份", 15f, theme.textPrimary, true);
+        backupTitle.setPadding(theme.dp(16), theme.dp(12), theme.dp(16), theme.dp(8));
+        backupCard.addView(backupTitle);
+        backupCard.addView(hairline());
+        buildExportActionRow(backupCard, "导出书架清单（JSON）", ShelfExportService.Format.JSON);
+        backupCard.addView(hairline());
+        buildExportActionRow(backupCard, "导出书架清单（CSV）", ShelfExportService.Format.CSV);
+        backupCard.addView(hairline());
+        exportProgressRow = new LinearLayout(activity);
+        exportProgressRow.setOrientation(LinearLayout.HORIZONTAL);
+        exportProgressRow.setGravity(Gravity.CENTER_VERTICAL);
+        exportProgressRow.setPadding(theme.dp(16), theme.dp(6), theme.dp(14), theme.dp(8));
+        exportProgressText = label("", 12f, theme.textSecondary, false);
+        exportProgressRow.addView(exportProgressText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView cancelExport = label("取消", 12f, theme.brand, true);
+        cancelExport.setPadding(theme.dp(12), theme.dp(5), theme.dp(12), theme.dp(5));
+        cancelExport.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ShelfExportService.get().cancel();
+            }
+        });
+        exportProgressRow.addView(cancelExport);
+        exportProgressRow.setVisibility(View.GONE);
+        backupCard.addView(exportProgressRow);
+        column.addView(backupCard, inset(ViewGroup.LayoutParams.WRAP_CONTENT));
+        column.addView(spacer(theme.dp(14)));
+
         aboutRow = buildAbout();
         column.addView(aboutRow, inset(ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -265,11 +301,21 @@ public final class SettingsSheet {
         dialog.setContentView(scrim);
 
         wireActions();
+        ShelfExportService.get().setListener(new ShelfExportService.Listener() {
+            @Override
+            public void onExportState(boolean busy, String message) {
+                if (!dismissing) {
+                    exportProgressText.setText(message);
+                    exportProgressRow.setVisibility(busy ? View.VISIBLE : View.GONE);
+                }
+            }
+        });
         dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface d) {
                 dismissing = true;
                 clearListeners();
+                ShelfExportService.get().setListener(null);
                 SettingsSheet.this.bridge = null;
                 WeakReference<SettingsSheet> ref = LIVE.get(activity);
                 if (ref != null && ref.get() == SettingsSheet.this) {
@@ -933,6 +979,37 @@ public final class SettingsSheet {
         parent.addView(row, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return toggle;
+    }
+
+    private void buildExportActionRow(LinearLayout parent, String title,
+                                      final ShelfExportService.Format format) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(theme.dp(58));
+        row.setPadding(theme.dp(16), theme.dp(8), theme.dp(14), theme.dp(8));
+        row.setClickable(true);
+        row.setForeground(ripple(0x22FF403A, theme.radiusCard));
+
+        LinearLayout texts = new LinearLayout(activity);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(label(title, 15f, theme.textPrimary, false));
+        TextView subtitle = label("仅书名/作者/进度等元数据，不含正文", 12f, theme.textSecondary, false);
+        subtitle.setMaxLines(1);
+        LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subtitleLp.topMargin = theme.dp(2);
+        texts.addView(subtitle, subtitleLp);
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView chevron = label("›", 20f, theme.textSecondary, false);
+        row.addView(chevron);
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ShelfExportService.get().launch(activity, format);
+            }
+        });
+        parent.addView(row);
     }
 
     private View buildAbout() {

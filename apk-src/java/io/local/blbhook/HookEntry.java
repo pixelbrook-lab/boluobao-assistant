@@ -33,6 +33,7 @@ public final class HookEntry extends XposedModule {
     private final AtomicBoolean onCreateHooked = new AtomicBoolean(false);
     private final AtomicBoolean activityHooked = new AtomicBoolean(false);
     private final AtomicBoolean readyLogged = new AtomicBoolean(false);
+    private final AtomicBoolean hostResultHooked = new AtomicBoolean(false);
     private final HostHooks hostHooks = new HostHooks(this);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -137,6 +138,8 @@ public final class HookEntry extends XposedModule {
     private void initInHostApplication(Application app) {
         Prefs.init(app);
         hostHooks.install(app);
+        ShelfExportService.get().initialize(app);
+        installHostActivityResultHook(app.getClassLoader());
         if (ChapterProbe.ENABLED) {
             ChapterProbe.install(this, app);
         }
@@ -153,6 +156,33 @@ public final class HookEntry extends XposedModule {
                     getModuleApplicationInfo().sourceDir, 0).versionName;
         } catch (Throwable error) {
             return "unknown";
+        }
+    }
+
+    private void installHostActivityResultHook(ClassLoader loader) {
+        if (loader == null || !hostResultHooked.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            Class<?> mainType = Class.forName(MAIN_ACTIVITY, false, loader);
+            Method declared = mainType.getDeclaredMethod(
+                    "onActivityResult", int.class, int.class, android.content.Intent.class);
+            hook(declared).setId("blbhook-main-activity-result").intercept(chain -> {
+                Object result = chain.proceed();
+                Object requestCode = chain.getArg(0);
+                if (requestCode instanceof Integer
+                        && ShelfExportService.get().handlesRequest((Integer) requestCode)
+                        && chain.getThisObject() instanceof Activity) {
+                    ShelfExportService.get().onActivityResult(
+                            (Activity) chain.getThisObject(), (Integer) requestCode,
+                            (Integer) chain.getArg(1), (android.content.Intent) chain.getArg(2));
+                }
+                return result;
+            });
+            safeInfo("Host activity result bridge ready");
+        } catch (NoSuchMethodException ignored) {
+        } catch (Throwable error) {
+            safeError("Failed to hook MainActivity.onActivityResult", error);
         }
     }
 
@@ -222,6 +252,24 @@ public final class HookEntry extends XposedModule {
                 Object focused = chain.getArg(0);
                 if (Boolean.TRUE.equals(focused)) {
                     observeActivity(chain.getThisObject(), true);
+                }
+                return result;
+            });
+            Method activityResult = Activity.class.getDeclaredMethod(
+                    "onActivityResult", int.class, int.class, android.content.Intent.class);
+            hook(activityResult).setId("blbhook-shelf-export-result").intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    Object requestCode = chain.getArg(0);
+                    if (requestCode instanceof Integer
+                            && ShelfExportService.get().handlesRequest((Integer) requestCode)
+                            && chain.getThisObject() instanceof Activity) {
+                        ShelfExportService.get().onActivityResult(
+                                (Activity) chain.getThisObject(), (Integer) requestCode,
+                                (Integer) chain.getArg(1), (android.content.Intent) chain.getArg(2));
+                    }
+                } catch (Throwable error) {
+                    safeError("Shelf export result observer failed", error);
                 }
                 return result;
             });
