@@ -70,6 +70,7 @@ public final class ChapterProbeTest {
                 new StackTraceElement("io.local.blbhook.probe.ChapterProbe", "observe", null, -1),
                 new StackTraceElement("java.lang.reflect.Method", "invoke", null, -1),
                 new StackTraceElement("w20.g", "run", null, -1),
+                new StackTraceElement("com.tencent.wcdb.core.PreparedStatement", "getOneObject", null, -1),
                 new StackTraceElement("com.sf.data.ChapterRepository", "fill", null, -1),
                 new StackTraceElement("p20.a", "load", null, -1),
                 new StackTraceElement("zw.se.P1", "subscribe", null, -1)

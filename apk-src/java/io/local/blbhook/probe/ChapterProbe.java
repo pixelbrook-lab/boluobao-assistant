@@ -125,6 +125,8 @@ public final class ChapterProbe {
     private static volatile String layoutViewModelClassName;
     private static volatile WeakReference<Object> layoutViewModelInstance =
             new WeakReference<Object>(null);
+    private static volatile WeakReference<Object> chapterLoaderInstance =
+            new WeakReference<Object>(null);
     private static int ccEvents;
     private static int loaderHooks;
     private static int lvmHooks;
@@ -920,6 +922,7 @@ public final class ChapterProbe {
                 || name.startsWith("dalvik.") || name.startsWith("kotlin.")
                 || name.startsWith("kotlinx.") || name.startsWith("okhttp3.")
                 || name.startsWith("okio.") || name.startsWith("retrofit2.")
+                || name.startsWith("com.tencent.wcdb.")
                 || name.startsWith("com.google.") || name.startsWith("com.alibaba.")
                 || name.startsWith("com.squareup.") || name.startsWith("com.bumptech.")
                 || name.startsWith("org.")) {
@@ -1011,6 +1014,10 @@ public final class ChapterProbe {
         Class<?>[] parameters = method.getParameterTypes();
         String signature = methodSignature(method);
         module.hook(method).setId("blbhook-probe7-loader-" + index).intercept(chain -> {
+            Object self = chain.getThisObject();
+            if (self != null) {
+                chapterLoaderInstance = new WeakReference<Object>(self);
+            }
             Object result = chain.proceed();
             try {
                 Object[] args = new Object[parameters.length];
@@ -1021,7 +1028,11 @@ public final class ChapterProbe {
                     StringBuilder line = new StringBuilder("[LOADER-PROBE] ")
                             .append(method.getDeclaringClass().getName()).append('.')
                             .append(method.getName()).append(" args=")
-                            .append(probeArguments(parameters, args)).append(" stack=")
+                            .append(probeArguments(parameters, args))
+                            .append(" receiver=")
+                            .append(self == null ? "static" : self.getClass().getName()
+                                    + '@' + identityHash(self))
+                            .append(" stack=")
                             .append(producerStackSummary(new Throwable().getStackTrace(), 6));
                     if (method.getReturnType() != void.class) {
                         line.append(" return=")
