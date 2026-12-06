@@ -19,7 +19,6 @@ import android.os.Looper;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -129,15 +128,6 @@ public final class SettingsSheet {
             @SuppressWarnings("deprecation")
             public void onBackPressed() {
                 handleBack();
-            }
-
-            @Override
-            public boolean onKeyUp(int keyCode, KeyEvent event) {
-                if (keyCode == KeyEvent.KEYCODE_BACK) {
-                    handleBack();
-                    return true;
-                }
-                return super.onKeyUp(keyCode, event);
             }
         };
         PopupBlocker.allowDialog(dialog);
