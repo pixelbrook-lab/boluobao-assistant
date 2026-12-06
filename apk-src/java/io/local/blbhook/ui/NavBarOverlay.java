@@ -165,6 +165,10 @@ public final class NavBarOverlay {
         Window window = activity.getWindow();
         View decor = window != null ? window.getDecorView() : null;
         if (decor != null) {
+            if (HostTheme.isNight(activity) != overlay.lastNight) {
+                sync(activity, decor, PurifyConfig.shared());
+                return;
+            }
             overlay.refreshState(activity, decor);
         }
     }
@@ -399,7 +403,7 @@ public final class NavBarOverlay {
     }
 
     private void updateSlotSelectionUi(boolean allowAnimate) {
-        int idleColor = theme.night ? 0xFFAFAFB6 : 0xFF5A5A60;
+        int idleColor = theme.night ? 0xFFC4C5CC : 0xFF3E3E44;
         int selectedIndex = -1;
         for (int i = 0; i < slots.size(); i++) {
             TabSlot slot = slots.get(i);
@@ -800,17 +804,17 @@ public final class NavBarOverlay {
 
             fillPaint.setShader(new LinearGradient(
                     0f, 0f, 0f, h,
-                    night ? 0xA6222226 : 0xA8FFFFFF,
-                    night ? 0x96101014 : 0x94EDEFF4,
+                    night ? 0xDC26272E : 0xDBFFFFFF,
+                    night ? 0xCC16171C : 0xCCF0F2F7,
                     Shader.TileMode.CLAMP));
 
             rimPaint.setShader(new LinearGradient(
                     0f, 0f, 0f, h,
-                    night ? 0x3CFFFFFF : 0x70FFFFFF,
-                    night ? 0x12FFFFFF : 0x22000000,
+                    night ? 0x4CFFFFFF : 0x9EFFFFFF,
+                    night ? 0x1C000000 : 0x34000000,
                     Shader.TileMode.CLAMP));
 
-            int peak = night ? 0x3CFFFFFF : 0x59FFFFFF;
+            int peak = night ? 0x54FFFFFF : 0x85FFFFFF;
             sheenPaint.setShader(new LinearGradient(
                     0f, 0f, w, 0f,
                     new int[] {0x00FFFFFF, peak, 0x00FFFFFF},
@@ -887,8 +891,8 @@ public final class NavBarOverlay {
                 return;
             }
             int rgb = brand & 0x00FFFFFF;
-            int topColor = rgb | ((night ? 0x3C : 0x26) << 24);
-            int bottomColor = rgb | ((night ? 0x22 : 0x14) << 24);
+            int topColor = rgb | ((night ? 0x48 : 0x30) << 24);
+            int bottomColor = rgb | ((night ? 0x26 : 0x18) << 24);
             tintPaint.setShader(new LinearGradient(
                     0f, 0f, 0f, h, topColor, bottomColor, Shader.TileMode.CLAMP));
 
@@ -896,14 +900,14 @@ public final class NavBarOverlay {
             float r = Math.min(w, h) * 0.5f;
             sheenPaint.setShader(new RadialGradient(
                     cx, h * 0.16f, r * 1.1f,
-                    night ? 0x3CFFFFFF : 0x66FFFFFF,
+                    night ? 0x46FFFFFF : 0x78FFFFFF,
                     0x00FFFFFF,
                     Shader.TileMode.CLAMP));
 
             ringPaint.setShader(new LinearGradient(
                     0f, 0f, 0f, h,
-                    night ? 0x46FFFFFF : 0x80FFFFFF,
-                    night ? 0x28000000 : 0x1A000000,
+                    night ? 0x54FFFFFF : 0x96FFFFFF,
+                    night ? 0x2C000000 : 0x22000000,
                     Shader.TileMode.CLAMP));
         }
 
