@@ -43,6 +43,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -55,7 +56,7 @@ import io.github.libxposed.api.XposedModule;
 import io.local.blbhook.sfacg.MiniJson;
 
 public final class ChapterProbe {
-    public static final boolean ENABLED = false;
+    public static final boolean ENABLED = true;
 
     private static final String TAG = "BLBHook";
     private static final String API_HOST = "api.sfacg.com";
@@ -76,6 +77,8 @@ public final class ChapterProbe {
     private static final int MAX_PRODUCER_METHOD_LINES = 120;
     private static final int MAX_LOADER_HOOKS = 20;
     private static final int MAX_LOADER_EVENTS_PER_METHOD = 6;
+    private static final int MAX_FETCH_HOOKS = 100;
+    private static final int MAX_FETCH_EVENTS_PER_METHOD = 8;
     private static final int MAX_LVM_REFLECTION_LINES = 150;
     private static final int MAX_LVM_HOOKS = 15;
     private static final long READER_WINDOW_MS = 25000L;
@@ -120,6 +123,8 @@ public final class ChapterProbe {
     private static final Object EXPORT_LOADER_LOCK = new Object();
     private static final Set<String> PRODUCER_CLASSES = new LinkedHashSet<String>();
     private static final Map<String, Integer> LOADER_EVENT_COUNTS = new LinkedHashMap<String, Integer>();
+    private static final Set<String> FETCH_HOOKED_CLASSES = new HashSet<String>();
+    private static final Map<String, Integer> FETCH_EVENT_COUNTS = new LinkedHashMap<String, Integer>();
     private static volatile XposedModule probeModule;
     private static volatile Class<?> chapterContentType;
     private static volatile String layoutViewModelClassName;
@@ -129,11 +134,14 @@ public final class ChapterProbe {
             new WeakReference<Object>(null);
     private static int ccEvents;
     private static int loaderHooks;
+    private static int fetchHooks;
     private static int lvmHooks;
     private static boolean lvmInstanceLogged;
     private static final ThreadLocal<Boolean> INTERNAL_TYPEFACE_MUTATION = new ThreadLocal<Boolean>();
     private static volatile Application probeApplication;
     private static volatile ClassLoader hostClassLoader;
+    private static volatile String fetchLoaderClassName;
+    private static volatile String fetchCreatorClassName;
     private static volatile WeakReference<Activity> resumedReader = new WeakReference<Activity>(null);
     private static volatile ReaderSession activeReaderSession;
     private static volatile long shelfTraceUntilMs;
@@ -310,6 +318,10 @@ public final class ChapterProbe {
     }
 
     private static void inspectTracedResponse(Object response, URI uri) throws Exception {
+        String path = uri.getPath();
+        if (path != null && CHAP_PATH.matcher(path).find()) {
+            Log.i(TAG, "[FETCH-PROBE] " + autoOrderTrace(uri.toString()));
+        }
         int code = ((Number) response.getClass().getMethod("code").invoke(response)).intValue();
         String contentType = (String) response.getClass().getMethod("header", String.class)
                 .invoke(response, "Content-Type");
@@ -351,6 +363,35 @@ public final class ChapterProbe {
         } catch (Throwable error) {
             return "<invalid-uri>";
         }
+    }
+
+    public static String autoOrderTrace(String url) {
+        String autoOrder = "absent";
+        StringBuilder keys = new StringBuilder("[");
+        try {
+            String rawQuery = URI.create(url).getRawQuery();
+            if (rawQuery != null) {
+                for (String part : rawQuery.split("&")) {
+                    String[] pair = part.split("=", 2);
+                    String key = safeQueryKey(pair[0]);
+                    if (key.isEmpty()) {
+                        continue;
+                    }
+                    if (keys.length() > 1) {
+                        keys.append(',');
+                    }
+                    keys.append(key);
+                    if ("autoOrder".equals(key)) {
+                        String value = pair.length == 2 ? pair[1] : "";
+                        autoOrder = "true".equals(value) || "false".equals(value)
+                                ? value : "other";
+                    }
+                }
+            }
+        } catch (Throwable error) {
+            return "autoOrder=unknown queryKeys=[]";
+        }
+        return "autoOrder=" + autoOrder + " queryKeys=" + keys.append(']');
     }
 
     private static String safeRequestTarget(URI uri) {
@@ -708,6 +749,11 @@ public final class ChapterProbe {
             throws Exception {
         Class<?> type = Class.forName("com.sf.model.ChapterContent", false, loader);
         chapterContentType = type;
+        try {
+            installChapterDaoProbe(module, loader);
+        } catch (Throwable error) {
+            safeError("chapter DAO structure observation failed", error);
+        }
         int installed = 0;
         int failures = 0;
         Constructor<?>[] constructors = type.getDeclaredConstructors();
@@ -767,6 +813,87 @@ public final class ChapterProbe {
                 + " hooks=" + installed + " failures=" + failures;
     }
 
+    private static void installChapterDaoProbe(XposedModule module, ClassLoader loader)
+            throws Exception {
+        Class<?> dao = Class.forName("com.sf.model.ChapterContentDao", false, loader);
+        Class<?> base = findLoadDeclarer(dao);
+        if (base != null) {
+            dumpDaoMethods(base, "base");
+        }
+        dumpDaoMethods(dao, "concrete");
+        Set<String> hooked = new HashSet<String>();
+        if (base != null) {
+            hookDaoWrites(module, base, hooked);
+        }
+        hookDaoWrites(module, dao, hooked);
+    }
+
+    private static Class<?> findLoadDeclarer(Class<?> concrete) {
+        Queue<Class<?>> pending = new ArrayDeque<Class<?>>();
+        Set<Class<?>> visited = new HashSet<Class<?>>();
+        pending.add(concrete);
+        while (!pending.isEmpty()) {
+            Class<?> current = pending.remove();
+            if (current == null || !visited.add(current)) {
+                continue;
+            }
+            for (Method method : current.getDeclaredMethods()) {
+                Class<?>[] parameters = method.getParameterTypes();
+                if ("load".equals(method.getName()) && parameters.length == 1
+                        && parameters[0] == long.class) {
+                    return current;
+                }
+            }
+            if (current.getSuperclass() != null) {
+                pending.add(current.getSuperclass());
+            }
+            Collections.addAll(pending, current.getInterfaces());
+        }
+        return null;
+    }
+
+    private static void dumpDaoMethods(Class<?> type, String role) {
+        Method[] methods = type.getDeclaredMethods();
+        for (Method method : methods) {
+            Log.i(TAG, "[DAO-PROBE] role=" + role + " method/" + methodSignature(method));
+        }
+        Log.i(TAG, "[DAO-PROBE] role=" + role + " class=" + type.getName()
+                + " declaredMethods=" + methods.length);
+    }
+
+    private static void hookDaoWrites(XposedModule module, Class<?> type, Set<String> hooked) {
+        Method[] methods = type.getDeclaredMethods();
+        for (int index = 0; index < methods.length; index++) {
+            final Method method = methods[index];
+            String lower = method.getName().toLowerCase(Locale.ROOT);
+            if ((!lower.contains("insert") && !lower.contains("replace"))
+                    || !hooked.add(methodSignature(method))) {
+                continue;
+            }
+            try {
+                module.hook(method).setId("blbhook-probe8-dao-write-" + type.getName() + '-' + index)
+                        .intercept(chain -> {
+                    Object self = chain.getThisObject();
+                    Object result = chain.proceed();
+                    try {
+                        if (isReaderWindowActive()) {
+                            Log.i(TAG, "[DOWNLOAD-PROBE] declaring=" + type.getName()
+                                    + " receiver=" + (self == null ? "static" : self.getClass().getName())
+                                    + " method=" + method.getName()
+                                    + " stack=" + producerStackSummary(
+                                    new Throwable().getStackTrace(), 6));
+                        }
+                    } catch (Throwable error) {
+                        safeError("DAO write observation failed", error);
+                    }
+                    return result;
+                });
+            } catch (Throwable error) {
+                safeError("DAO write hook failed " + methodSignature(method), error);
+            }
+        }
+    }
+
     public static boolean isContentSetterName(String name) {
         return name != null && CONTENT_SETTER.matcher(name).matches();
     }
@@ -790,7 +917,9 @@ public final class ChapterProbe {
             Class<?>[] parameters, Object[] args) {
         StackTraceElement[] frames = new Throwable().getStackTrace();
         discoverLayoutViewModel(frames);
-        discoverProducerClasses(frames);
+        if ("method".equals(operation)) {
+            discoverFetchLoader(frames);
+        }
         synchronized (EXPORT_LOADER_LOCK) {
             if (ccEvents >= MAX_CC_EVENTS) {
                 return;
@@ -866,6 +995,8 @@ public final class ChapterProbe {
             Object value = args != null && i < args.length ? args[i] : null;
             if (value instanceof Number) {
                 out.append(maskNumeric((Number) value));
+            } else if (value instanceof Boolean) {
+                out.append(value);
             } else {
                 out.append(types[i].getName());
             }
@@ -930,6 +1061,145 @@ public final class ChapterProbe {
         }
         Class<?> contentType = chapterContentType;
         return contentType == null || !name.equals(contentType.getName());
+    }
+
+    private static void discoverFetchLoader(StackTraceElement[] frames) {
+        if (fetchLoaderClassName != null) {
+            return;
+        }
+        for (StackTraceElement frame : frames) {
+            if (!isProducerHostFrame(frame)) {
+                continue;
+            }
+            String name = frame.getClassName();
+            fetchLoaderClassName = name;
+            try {
+                installFetchClass(name, false);
+            } catch (Throwable error) {
+                safeError("fetch loader observation failed " + name, error);
+            }
+            return;
+        }
+    }
+
+    private static void installFetchClass(final String name, final boolean creator)
+            throws Exception {
+        synchronized (EXPORT_LOADER_LOCK) {
+            if (!FETCH_HOOKED_CLASSES.add(name)) {
+                return;
+            }
+        }
+        XposedModule module = probeModule;
+        ClassLoader loader = hostClassLoader;
+        if (module == null || loader == null) {
+            return;
+        }
+        final Class<?> type = Class.forName(name, false, loader);
+        Method[] methods = type.getDeclaredMethods();
+        Constructor<?>[] constructors = type.getDeclaredConstructors();
+        for (Method method : methods) {
+            Log.i(TAG, "[FETCH-PROBE] class=" + name + " method/" + methodSignature(method));
+        }
+        Log.i(TAG, "[FETCH-PROBE] class=" + name + " role=" + (creator ? "creator" : "loader")
+                + " declaredMethods=" + methods.length + " constructors=" + constructors.length);
+        for (int index = 0; index < constructors.length; index++) {
+            Constructor<?> constructor = constructors[index];
+            synchronized (EXPORT_LOADER_LOCK) {
+                if (fetchHooks >= MAX_FETCH_HOOKS) {
+                    break;
+                }
+                fetchHooks++;
+            }
+            final Class<?>[] parameters = constructor.getParameterTypes();
+            try {
+                module.hook(constructor).setId("blbhook-probe8-fetch-ctor-" + name + '-' + index)
+                        .intercept(chain -> {
+                    Object result = chain.proceed();
+                    try {
+                        Object[] args = new Object[parameters.length];
+                        for (int i = 0; i < args.length; i++) {
+                            args[i] = chain.getArg(i);
+                        }
+                        StackTraceElement[] frames = new Throwable().getStackTrace();
+                        Log.i(TAG, "[FETCH-PROBE] " + name + ".<init> args="
+                                + probeArguments(parameters, args) + " stack="
+                                + producerStackSummary(frames, 10));
+                        if (!creator && fetchCreatorClassName == null) {
+                            discoverFetchCreator(name, frames);
+                        }
+                    } catch (Throwable error) {
+                        safeError("fetch constructor observation failed", error);
+                    }
+                    return result;
+                });
+            } catch (Throwable error) {
+                safeError("fetch constructor hook failed " + name, error);
+            }
+        }
+        for (int index = 0; index < methods.length; index++) {
+            final Method method = methods[index];
+            synchronized (EXPORT_LOADER_LOCK) {
+                if (fetchHooks >= MAX_FETCH_HOOKS) {
+                    break;
+                }
+                fetchHooks++;
+            }
+            final Class<?>[] parameters = method.getParameterTypes();
+            try {
+                module.hook(method).setId("blbhook-probe8-fetch-method-" + name + '-' + index)
+                        .intercept(chain -> {
+                    Object self = chain.getThisObject();
+                    Object result = chain.proceed();
+                    try {
+                        Object[] args = new Object[parameters.length];
+                        for (int i = 0; i < args.length; i++) {
+                            args[i] = chain.getArg(i);
+                        }
+                        String signature = methodSignature(method);
+                        if (allowFetchEvent(signature)) {
+                            Log.i(TAG, "[FETCH-PROBE] " + name + '.' + method.getName()
+                                    + " args=" + probeArguments(parameters, args)
+                                    + " return=" + (result == null ? "null" : result.getClass().getName())
+                                    + " receiver=" + (self == null ? "static" : self.getClass().getName())
+                                    + " stack=" + producerStackSummary(
+                                    new Throwable().getStackTrace(), 6));
+                        }
+                    } catch (Throwable error) {
+                        safeError("fetch method observation failed", error);
+                    }
+                    return result;
+                });
+            } catch (Throwable error) {
+                safeError("fetch method hook failed " + methodSignature(method), error);
+            }
+        }
+    }
+
+    private static void discoverFetchCreator(String loaderName, StackTraceElement[] frames) {
+        for (StackTraceElement frame : frames) {
+            String name = frame.getClassName();
+            if (!isProducerHostFrame(frame) || name.equals(loaderName)) {
+                continue;
+            }
+            fetchCreatorClassName = name;
+            try {
+                installFetchClass(name, true);
+            } catch (Throwable error) {
+                safeError("fetch creator observation failed " + name, error);
+            }
+            return;
+        }
+    }
+
+    private static boolean allowFetchEvent(String signature) {
+        synchronized (EXPORT_LOADER_LOCK) {
+            Integer count = FETCH_EVENT_COUNTS.get(signature);
+            if (count != null && count >= MAX_FETCH_EVENTS_PER_METHOD) {
+                return false;
+            }
+            FETCH_EVENT_COUNTS.put(signature, count == null ? 1 : count + 1);
+            return true;
+        }
     }
 
     private static void discoverProducerClasses(StackTraceElement[] frames) {

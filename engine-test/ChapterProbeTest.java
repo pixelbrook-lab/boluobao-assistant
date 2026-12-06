@@ -110,6 +110,15 @@ public final class ChapterProbeTest {
                         + "?key=DO_NOT_LOG"));
         assertNotContains(ChapterProbe.safeRequestTarget("https://cdn.example.com/a.png?x=DO_NOT_LOG"),
                 "DO_NOT_LOG");
+        assertEquals("autoOrder=false queryKeys=[expand,autoOrder]",
+                ChapterProbe.autoOrderTrace("https://api.sfacg.com/Chaps/123456789?expand=DO_NOT_LOG&autoOrder=false"));
+        assertEquals("autoOrder=absent queryKeys=[expand]",
+                ChapterProbe.autoOrderTrace("https://api.sfacg.com/Chaps/123456789?expand=DO_NOT_LOG"));
+        assertEquals("autoOrder=other queryKeys=[autoOrder]",
+                ChapterProbe.autoOrderTrace("https://api.sfacg.com/Chaps/123456789?autoOrder=DO_NOT_LOG"));
+        assertNotContains(ChapterProbe.autoOrderTrace(
+                "https://api.sfacg.com/Chaps/123456789?expand=DO_NOT_LOG&autoOrder=DO_NOT_LOG"),
+                "DO_NOT_LOG");
 
         List<String> schema = ChapterProbe.shelfSchemaLines("{\"status\":200,\"msg\":\"DO_NOT_LOG\","
                 + "\"data\":{\"page\":1,\"list\":[{\"novelName\":\"DO_NOT_LOG\","
