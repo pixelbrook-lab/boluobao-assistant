@@ -42,6 +42,7 @@ public final class PurifySpec {
     public static final String KEY_NAV_TAB_MINE = "nav_tab_mine";
     public static final String KEY_NAV_ENTIRE_BAR = "nav_entire_bar";
     public static final String KEY_NAV_BEAUTIFY = "nav_beautify";
+    public static final String KEY_NAV_SWIPE_SWITCH = "nav_swipe_switch";
 
     // Shelf keys
     public static final String KEY_SHELF_EDIT_PUSH = "shelf_edit_push";
@@ -233,6 +234,8 @@ public final class PurifySpec {
                 "彻底隐藏底栏并消除底部空白（长按书架标题打开设置）", false));
         rules.add(new Rule(KEY_NAV_BEAUTIFY, GROUP_NAV, "美化底栏",
                 "悬浮半透明胶囊底栏，隐藏什么标签就少几个按钮", false));
+        rules.add(new Rule(KEY_NAV_SWIPE_SWITCH, GROUP_NAV, "左右滑动切换主页面",
+                "在书架/书库/我的等主页面左右滑动切换底栏标签，不抢占横向控件与书库内分页", true));
 
         // 3. Shelf
         rules.add(new Rule(KEY_SHELF_EDIT_PUSH, GROUP_SHELF, "隐藏「编辑推荐」卡片",
@@ -636,6 +639,23 @@ public final class PurifySpec {
             return currentPos >= 0 && currentPos < hiddenByPos.length && hiddenByPos[currentPos];
         }
         return hiddenByPos[neighbor];
+    }
+
+    /**
+     * Returns true when a library ViewPager drag {@code dx} ({@code ev.getX() - downX}) can advance
+     * directly to an immediate visible sub-tab in that direction without crossing a hidden page.
+     */
+    public static boolean canVisiblePagerStep(boolean[] hiddenByPos, int pageCount,
+                                              int currentPos, float dx) {
+        if (pageCount <= 1 || (dx > -0.001f && dx < 0.001f)) {
+            return false;
+        }
+        int step = (dx < 0f) ? 1 : -1;
+        int neighbor = currentPos + step;
+        if (neighbor < 0 || neighbor >= pageCount) {
+            return false;
+        }
+        return hiddenByPos == null || neighbor >= hiddenByPos.length || !hiddenByPos[neighbor];
     }
 
     /**

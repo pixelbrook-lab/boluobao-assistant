@@ -35,13 +35,14 @@ public final class PurifySpecTest {
             assertTrue(!r.title.contains("BLBHook") && !r.subtitle.contains("BLBHook"),
                     "stale BLBHook display name in rule: " + r.key);
         }
-        assertTrue(PurifySpec.rules().size() == 69,
-                "expected 69 rules, got " + PurifySpec.rules().size());
+        assertTrue(PurifySpec.rules().size() == 70,
+                "expected 70 rules, got " + PurifySpec.rules().size());
 
         // Verify v0.5.0 / v0.6.3 rules and defaults
         assertRule(PurifySpec.KEY_POPUP_SIGN_PROMO, PurifySpec.GROUP_POPUP, true);
         assertRule(PurifySpec.KEY_POPUP_SIGN_DIALOG, PurifySpec.GROUP_POPUP, false);
         assertRule(PurifySpec.KEY_NAV_BEAUTIFY, PurifySpec.GROUP_NAV, false);
+        assertRule(PurifySpec.KEY_NAV_SWIPE_SWITCH, PurifySpec.GROUP_NAV, true);
         assertRule(PurifySpec.KEY_LIB_REFRESH_AD, PurifySpec.GROUP_LIBRARY, true);
         assertRule(PurifySpec.KEY_READER_SHARE_GUIDE, PurifySpec.GROUP_READER, true);
         assertRule(PurifySpec.KEY_LIB_TAB_NOVEL, PurifySpec.GROUP_LIBRARY, false);
@@ -250,6 +251,13 @@ public final class PurifySpecTest {
         assertTrue(PurifySpec.isHorizontalDragBlocked(gapHidden, 2, 20f), "2 -> hidden 1 blocked");
         assertTrue(PurifySpec.isHorizontalDragBlocked(gapHidden, 2, -20f), "2 -> hidden 3 blocked");
         assertTrue(PurifySpec.shouldSuppressSmoothScroll(gapHidden, 0, 2), "0 -> 2 skips smooth animation");
+        assertTrue(!PurifySpec.canVisiblePagerStep(onlyNovel, 4, 0, -40f), "single visible tab cannot step left");
+        assertTrue(!PurifySpec.canVisiblePagerStep(onlyNovel, 4, 0, 40f), "single visible tab cannot step right");
+        assertTrue(PurifySpec.canVisiblePagerStep(novelAndComic, 4, 0, -40f), "2 visible tabs step 0 -> 1");
+        assertTrue(!PurifySpec.canVisiblePagerStep(novelAndComic, 4, 0, 40f), "2 visible tabs 0 right edge");
+        assertTrue(PurifySpec.canVisiblePagerStep(novelAndComic, 4, 1, 40f), "2 visible tabs step 1 -> 0");
+        assertTrue(!PurifySpec.canVisiblePagerStep(novelAndComic, 4, 1, -40f), "2 visible tabs 1 -> hidden 2 blocked");
+        assertTrue(PurifySpec.canVisiblePagerStep(allVisible, 4, 2, -40f), "all visible step 2 -> 3");
         assertTrue(!PurifySpec.shouldSuppressSmoothScroll(novelAndComic, 0, 1), "0 -> 1 smooth ok");
     }
 

@@ -1,5 +1,7 @@
 package io.local.blbhook.purify;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.ColorStateList;
@@ -17,10 +19,14 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.ViewPropertyAnimator;
 import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.animation.Animation;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
@@ -304,6 +310,29 @@ public final class ViewSweeper {
         }
     }
 
+    private static final class MainSwipeTracker {
+        final int touchSlop;
+        final int[] tmpLoc = new int[2];
+        boolean active;
+        boolean ignored;
+        boolean horizontalChecked;
+        float downRawX;
+        float downRawY;
+        float maxAbsDx;
+        float maxAbsDy;
+        long downTimeMs;
+        WeakReference<View> downLibPagerRef = new WeakReference<View>(null);
+        int downLibPos;
+        int downLibScrollX;
+        WeakReference<View> downOtherPagerRef = new WeakReference<View>(null);
+        int downOtherPos;
+        ViewPropertyAnimator activeTransition;
+
+        MainSwipeTracker(int touchSlop) {
+            this.touchSlop = touchSlop;
+        }
+    }
+
     private static final ViewSweeper INSTANCE = new ViewSweeper();
     private static final Object TOUCH_PASSTHROUGH = new Object();
 
@@ -345,6 +374,8 @@ public final class ViewSweeper {
     private final WeakHashMap<Activity, Runnable> pendingDebounced = new WeakHashMap<Activity, Runnable>();
     private final WeakHashMap<Object, Boolean> savedTwoLevelEnabled = new WeakHashMap<Object, Boolean>();
     private final WeakHashMap<View, Boolean> savedRefreshClickable = new WeakHashMap<View, Boolean>();
+    private final WeakHashMap<Activity, MainSwipeTracker> mainSwipeTrackers =
+            new WeakHashMap<Activity, MainSwipeTracker>();
 
     private final AtomicBoolean hooksInstalled = new AtomicBoolean(false);
     private final AtomicBoolean classLoaderHooked = new AtomicBoolean(false);
@@ -352,6 +383,9 @@ public final class ViewSweeper {
     private volatile boolean hasLibraryPagerPolicies = false;
     private volatile Method vpGetCurrentItemMethod;
     private volatile Method vpSetCurrentItem2Method;
+    private volatile Method vpGetAdapterMethod;
+    private volatile Method pagerAdapterGetCountMethod;
+    private volatile Class<?> viewPagerClass;
     private volatile Class<?> twoLevelHeaderClass;
     private volatile Field twoLevelEnableField;
     private volatile Class<?> girlTwoLevelHeaderClass;
@@ -360,6 +394,7 @@ public final class ViewSweeper {
     private boolean anyUnassignedInflatePending = false;
     private boolean internalMutation = false;
     private boolean internalPagerWrite = false;
+    private boolean internalMainSwipeDispatch = false;
     private boolean insideSweep = false;
 
     private volatile WeakReference<Activity> activeActivityRef = new WeakReference<Activity>(null);
@@ -497,8 +532,15 @@ public final class ViewSweeper {
         }
         try {
             Class<?> vpClass = Class.forName("androidx.viewpager.widget.ViewPager", false, loader);
+            viewPagerClass = vpClass;
             vpGetCurrentItemMethod = vpClass.getMethod("getCurrentItem");
             vpSetCurrentItem2Method = vpClass.getMethod("setCurrentItem", int.class, boolean.class);
+            vpGetAdapterMethod = vpClass.getMethod("getAdapter");
+            try {
+                Class<?> paClass = Class.forName("androidx.viewpager.widget.PagerAdapter", false, loader);
+                pagerAdapterGetCountMethod = paClass.getMethod("getCount");
+            } catch (Throwable ignored) {
+            }
 
             Method onIntercept = vpClass.getDeclaredMethod("onInterceptTouchEvent", MotionEvent.class);
             module.hook(onIntercept).setId("blbhook-sweeper-vp-intercept").intercept(chain -> {
@@ -536,6 +578,474 @@ public final class ViewSweeper {
             Log.w(TAG, "Failed to hook ViewPager: " + error.getClass().getSimpleName());
         }
         installRefreshAdHooks(module, loader);
+        installMainSwipeHook(module, loader);
+    }
+
+    private void installMainSwipeHook(XposedModule module, ClassLoader loader) {
+        java.util.LinkedHashSet<Method> targets = new java.util.LinkedHashSet<Method>();
+        String[] actNames = new String[] {ACT_MAIN, ACT_MAIN_DY};
+        for (int i = 0; i < actNames.length; i++) {
+            try {
+                Class<?> cls = Class.forName(actNames[i], false, loader);
+                Method m = findDispatchTouchInHierarchy(cls);
+                if (m != null) {
+                    targets.add(m);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (targets.isEmpty()) {
+            try {
+                targets.add(Activity.class.getDeclaredMethod("dispatchTouchEvent", MotionEvent.class));
+            } catch (Throwable ignored) {
+            }
+        }
+        int idx = 0;
+        for (Method m : targets) {
+            try {
+                module.hook(m).setId("blbhook-sweeper-main-swipe-" + (idx++))
+                        .intercept(chain -> handleMainActivityDispatchTouch(chain));
+            } catch (Throwable error) {
+                Log.w(TAG, "Failed to hook dispatchTouchEvent: " + error.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private static Method findDispatchTouchInHierarchy(Class<?> start) {
+        Class<?> cur = start;
+        while (cur != null && Activity.class.isAssignableFrom(cur)) {
+            try {
+                return cur.getDeclaredMethod("dispatchTouchEvent", MotionEvent.class);
+            } catch (NoSuchMethodException ignored) {
+                cur = cur.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    private Object handleMainActivityDispatchTouch(XposedInterface.Chain chain) throws Throwable {
+        if (internalMainSwipeDispatch || Looper.myLooper() != Looper.getMainLooper()) {
+            return chain.proceed();
+        }
+        Object self = chain.getThisObject();
+        Object arg0 = chain.getArg(0);
+        if (!(self instanceof Activity) || !(arg0 instanceof MotionEvent)) {
+            return chain.proceed();
+        }
+        Activity activity = (Activity) self;
+        String actName = activity.getClass().getName();
+        if (!ACT_MAIN.equals(actName) && !ACT_MAIN_DY.equals(actName)) {
+            return chain.proceed();
+        }
+        PurifyConfig cfg = PurifyConfig.shared();
+        if (!cfg.isEffective(PurifySpec.KEY_NAV_SWIPE_SWITCH)) {
+            MainSwipeTracker existing = mainSwipeTrackers.get(activity);
+            if (existing != null) {
+                existing.active = false;
+            }
+            return chain.proceed();
+        }
+
+        MotionEvent ev = (MotionEvent) arg0;
+        int action = ev.getActionMasked();
+        MainSwipeTracker tracker = mainSwipeTrackers.get(activity);
+        if (tracker == null) {
+            tracker = new MainSwipeTracker(ViewConfiguration.get(activity).getScaledTouchSlop());
+            mainSwipeTrackers.put(activity, tracker);
+        }
+
+        Window window = activity.getWindow();
+        View decor = window != null ? window.getDecorView() : null;
+        if (decor == null) {
+            return chain.proceed();
+        }
+
+        if (action == MotionEvent.ACTION_DOWN) {
+            initMainSwipeTrackerAtDown(activity, decor, ev, tracker);
+            return chain.proceed();
+        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN || ev.getPointerCount() > 1) {
+            tracker.ignored = true;
+            return chain.proceed();
+        }
+        if (action == MotionEvent.ACTION_CANCEL) {
+            tracker.active = false;
+            return chain.proceed();
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            updateMainSwipeTrackerOnMove(activity, decor, ev, tracker);
+            return chain.proceed();
+        }
+        if (action == MotionEvent.ACTION_UP) {
+            if (tryHandleMainSwipeUp(activity, decor, cfg, ev, tracker, chain)) {
+                return Boolean.TRUE;
+            }
+        }
+        return chain.proceed();
+    }
+
+    private void initMainSwipeTrackerAtDown(Activity activity, View decor,
+                                            MotionEvent ev, MainSwipeTracker tracker) {
+        tracker.active = false;
+        tracker.ignored = false;
+        tracker.horizontalChecked = false;
+        tracker.maxAbsDx = 0f;
+        tracker.maxAbsDy = 0f;
+        tracker.downLibPagerRef = new WeakReference<View>(null);
+        tracker.downLibPos = -1;
+        tracker.downLibScrollX = 0;
+        tracker.downOtherPagerRef = new WeakReference<View>(null);
+        tracker.downOtherPos = -1;
+
+        if (ev.getPointerCount() > 1
+                || !activity.hasWindowFocus()
+                || SettingsSheet.isShowing(activity)
+                || isOverlayPopupVisible(activity, decor)) {
+            tracker.ignored = true;
+            return;
+        }
+        float rawX = ev.getRawX();
+        float rawY = ev.getRawY();
+        if (NavBarOverlay.isTouchInsideCapsule(activity, rawX, rawY)
+                || isPointInsideHostId(decor, activity, "main_tab_layout", rawX, rawY, tracker.tmpLoc)
+                || isPointInsideHostId(decor, activity, "diy_main_tab_layout", rawX, rawY, tracker.tmpLoc)) {
+            tracker.ignored = true;
+            return;
+        }
+        View flContent = HostIds.find(decor, activity, "flContentContainer");
+        if (flContent == null || !isPointInsideView(flContent, rawX, rawY, tracker.tmpLoc)) {
+            tracker.ignored = true;
+            return;
+        }
+        tracker.downRawX = rawX;
+        tracker.downRawY = rawY;
+        tracker.downTimeMs = ev.getEventTime();
+        tracker.active = true;
+
+        if (isPointInsideHostId(flContent, activity, "tl_tab", rawX, rawY, tracker.tmpLoc)) {
+            tracker.ignored = true;
+            return;
+        }
+
+        NavBarSpec.TabId activeTab = NavBarOverlay.detectActiveTab(activity, decor, null);
+        if (activeTab == NavBarSpec.TabId.LIBRARY) {
+            View libVp = HostIds.find(flContent, activity, "vp_content");
+            if (libVp != null && libVp.isShown()
+                    && isPointInsideView(libVp, rawX, rawY, tracker.tmpLoc)) {
+                tracker.downLibPagerRef = new WeakReference<View>(libVp);
+                tracker.downLibPos = invokeGetCurrentItem(libVp);
+                tracker.downLibScrollX = libVp.getScrollX();
+            }
+        }
+        View hitOtherVp = findNonLibraryPagerAtPoint(flContent, tracker.downLibPagerRef.get(),
+                rawX, rawY, tracker.tmpLoc);
+        if (hitOtherVp != null) {
+            tracker.downOtherPagerRef = new WeakReference<View>(hitOtherVp);
+            tracker.downOtherPos = invokeGetCurrentItem(hitOtherVp);
+        }
+    }
+
+    private void updateMainSwipeTrackerOnMove(Activity activity, View decor,
+                                              MotionEvent ev, MainSwipeTracker tracker) {
+        if (!tracker.active || tracker.ignored) {
+            return;
+        }
+        float dx = ev.getRawX() - tracker.downRawX;
+        float dy = ev.getRawY() - tracker.downRawY;
+        float absDx = Math.abs(dx);
+        float absDy = Math.abs(dy);
+        if (absDx > tracker.maxAbsDx) {
+            tracker.maxAbsDx = absDx;
+        }
+        if (absDy > tracker.maxAbsDy) {
+            tracker.maxAbsDy = absDy;
+        }
+        if (!tracker.horizontalChecked) {
+            if (tracker.maxAbsDy > tracker.touchSlop
+                    && tracker.maxAbsDy >= tracker.maxAbsDx * 1.1f) {
+                tracker.ignored = true;
+                return;
+            }
+            if (tracker.maxAbsDx > tracker.touchSlop) {
+                tracker.horizontalChecked = true;
+                View flContent = HostIds.find(decor, activity, "flContentContainer");
+                if (flContent != null && hasBlockingHorizontalAtRawPoint(
+                        flContent, tracker.downLibPagerRef.get(), tracker.downOtherPagerRef.get(),
+                        tracker.downRawX, tracker.downRawY, (int) -dx, tracker.tmpLoc)) {
+                    tracker.ignored = true;
+                }
+            }
+        }
+    }
+
+    private boolean tryHandleMainSwipeUp(Activity activity, View decor, PurifyConfig cfg,
+                                         MotionEvent ev, MainSwipeTracker tracker,
+                                         XposedInterface.Chain chain) {
+        boolean eligible = tracker.active && !tracker.ignored;
+        tracker.active = false;
+        if (!eligible) {
+            return false;
+        }
+        float dx = ev.getRawX() - tracker.downRawX;
+        float dy = ev.getRawY() - tracker.downRawY;
+        long dt = ev.getEventTime() - tracker.downTimeMs;
+        float minSwipePx = activity.getResources().getDisplayMetrics().density * 60f;
+        if (!NavBarSpec.isMainSwipeGesture(dx, dy, dt, minSwipePx)) {
+            return false;
+        }
+        if (!activity.hasWindowFocus()
+                || SettingsSheet.isShowing(activity)
+                || isOverlayPopupVisible(activity, decor)) {
+            return false;
+        }
+
+        View flContent = HostIds.find(decor, activity, "flContentContainer");
+        if (flContent == null) {
+            return false;
+        }
+        View libVp = tracker.downLibPagerRef.get();
+        if (libVp != null && libVp.isShown()) {
+            int curPos = invokeGetCurrentItem(libVp);
+            int pageCount = invokePagerAdapterCount(libVp);
+            boolean[] hiddenByPos = libraryPagerPolicies.get(libVp);
+            if (curPos != tracker.downLibPos
+                    || Math.abs(libVp.getScrollX() - tracker.downLibScrollX) > tracker.touchSlop
+                    || PurifySpec.canVisiblePagerStep(hiddenByPos, pageCount, curPos, dx)) {
+                return false;
+            }
+        }
+        View otherVp = tracker.downOtherPagerRef.get();
+        if (otherVp != null && otherVp.isShown()) {
+            int curPos = invokeGetCurrentItem(otherVp);
+            if (curPos != tracker.downOtherPos || otherVp.canScrollHorizontally((int) -dx)) {
+                return false;
+            }
+        }
+        if (hasBlockingHorizontalAtRawPoint(flContent, libVp, otherVp,
+                tracker.downRawX, tracker.downRawY, (int) -dx, tracker.tmpLoc)) {
+            return false;
+        }
+
+        NavBarSpec.TabId currentTab = NavBarOverlay.detectActiveTab(activity, decor, null);
+        if (currentTab == null) {
+            return false;
+        }
+        NavBarSpec.TabId targetTab = NavBarSpec.adjacentVisibleTab(cfg, currentTab, dx < 0f);
+        if (targetTab == null) {
+            return false;
+        }
+        View targetContainer = HostIds.find(decor, activity, targetTab.containerIdName);
+        if (targetContainer == null || targetContainer.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+
+        cancelDispatchedTouch(chain, ev);
+        try {
+            targetContainer.performClick();
+        } catch (RuntimeException ignored) {
+        }
+        NavBarOverlay.syncSelectionNow(activity);
+        scheduleDebouncedSweep(activity);
+        animateMainTabTransition(flContent, tracker, dx < 0f);
+        return true;
+    }
+
+    private void cancelDispatchedTouch(XposedInterface.Chain chain, MotionEvent src) {
+        MotionEvent cancel = MotionEvent.obtain(src);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        boolean prev = internalMainSwipeDispatch;
+        internalMainSwipeDispatch = true;
+        try {
+            chain.proceed(new Object[] {cancel});
+        } catch (Throwable ignored) {
+        } finally {
+            internalMainSwipeDispatch = prev;
+            cancel.recycle();
+        }
+    }
+
+    private void animateMainTabTransition(final View flContent, final MainSwipeTracker tracker,
+                                          boolean forwardNext) {
+        if (flContent == null || tracker == null) {
+            return;
+        }
+        if (tracker.activeTransition != null) {
+            tracker.activeTransition.cancel();
+            tracker.activeTransition = null;
+        }
+        float offset = flContent.getResources().getDisplayMetrics().density * 18f;
+        flContent.setTranslationX(forwardNext ? offset : -offset);
+        flContent.setAlpha(0.92f);
+        ViewPropertyAnimator anim = flContent.animate()
+                .translationX(0f)
+                .alpha(1f)
+                .setDuration(120L)
+                .setInterpolator(new DecelerateInterpolator(1.5f));
+        anim.setListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                flContent.setTranslationX(0f);
+                flContent.setAlpha(1f);
+                tracker.activeTransition = null;
+            }
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                flContent.setTranslationX(0f);
+                flContent.setAlpha(1f);
+                tracker.activeTransition = null;
+            }
+        });
+        tracker.activeTransition = anim;
+        anim.start();
+    }
+
+    public void onActivityDestroyed(Activity activity) {
+        if (activity == null) {
+            return;
+        }
+        MainSwipeTracker tracker = mainSwipeTrackers.remove(activity);
+        if (tracker != null && tracker.activeTransition != null) {
+            tracker.activeTransition.cancel();
+            tracker.activeTransition = null;
+        }
+    }
+
+    private static boolean isOverlayPopupVisible(Activity activity, View decor) {
+        View pop = HostIds.find(decor, activity, "pop_container");
+        if (pop == null || !pop.isShown()) {
+            return false;
+        }
+        if (pop instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) pop;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                View c = vg.getChildAt(i);
+                if (c != null && c.getVisibility() == View.VISIBLE
+                        && c.getWidth() > 0 && c.getHeight() > 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isPointInsideHostId(View root, Context ctx, String idName,
+                                               float rawX, float rawY, int[] tmpLoc) {
+        View v = HostIds.find(root, ctx, idName);
+        return v != null && v.isShown() && isPointInsideView(v, rawX, rawY, tmpLoc);
+    }
+
+    private static boolean isPointInsideView(View v, float rawX, float rawY, int[] tmpLoc) {
+        if (v == null || v.getWidth() <= 0 || v.getHeight() <= 0) {
+            return false;
+        }
+        v.getLocationOnScreen(tmpLoc);
+        return rawX >= tmpLoc[0] && rawX < tmpLoc[0] + v.getWidth()
+                && rawY >= tmpLoc[1] && rawY < tmpLoc[1] + v.getHeight();
+    }
+
+    private View findNonLibraryPagerAtPoint(View flContent, View libPager,
+                                            float rawX, float rawY, int[] tmpLoc) {
+        Class<?> vpCls = viewPagerClass;
+        if (flContent == null || vpCls == null) {
+            return null;
+        }
+        flContent.getLocationOnScreen(tmpLoc);
+        return findPagerRec(flContent, libPager, vpCls, rawX - tmpLoc[0], rawY - tmpLoc[1]);
+    }
+
+    private View findPagerRec(View v, View libPager, Class<?> vpCls, float localX, float localY) {
+        if (v == null || v.getVisibility() != View.VISIBLE) {
+            return null;
+        }
+        if (v != libPager && vpCls.isInstance(v)) {
+            return v;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            int sx = v.getScrollX();
+            int sy = v.getScrollY();
+            for (int i = g.getChildCount() - 1; i >= 0; i--) {
+                View child = g.getChildAt(i);
+                if (child == null || child.getVisibility() != View.VISIBLE) {
+                    continue;
+                }
+                float cx = localX + sx;
+                float cy = localY + sy;
+                if (cx >= child.getLeft() && cx < child.getRight()
+                        && cy >= child.getTop() && cy < child.getBottom()) {
+                    View found = findPagerRec(child, libPager, vpCls,
+                            cx - child.getLeft(), cy - child.getTop());
+                    if (found != null) {
+                        return found;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private boolean hasBlockingHorizontalAtRawPoint(View flContent, View libPager, View otherPager,
+                                                    float rawX, float rawY, int scrollDir, int[] tmpLoc) {
+        flContent.getLocationOnScreen(tmpLoc);
+        return hasBlockingHorizontalRec(flContent, flContent, libPager, otherPager,
+                scrollDir, rawX - tmpLoc[0], rawY - tmpLoc[1]);
+    }
+
+    private boolean hasBlockingHorizontalRec(View root, View v, View libPager, View otherPager,
+                                             int scrollDir, float x, float y) {
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            int sx = v.getScrollX();
+            int sy = v.getScrollY();
+            for (int i = g.getChildCount() - 1; i >= 0; i--) {
+                View child = g.getChildAt(i);
+                if (child == null || child.getVisibility() != View.VISIBLE) {
+                    continue;
+                }
+                float lx = x + sx;
+                float ly = y + sy;
+                if (lx >= child.getLeft() && lx < child.getRight()
+                        && ly >= child.getTop() && ly < child.getBottom()) {
+                    if (hasBlockingHorizontalRec(root, child, libPager, otherPager,
+                            scrollDir, lx - child.getLeft(), ly - child.getTop())) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if (v == root || v == libPager || v == otherPager) {
+            return false;
+        }
+        if (v instanceof HorizontalScrollView) {
+            return v.canScrollHorizontally(1) || v.canScrollHorizontally(-1);
+        }
+        if (v instanceof SeekBar) {
+            return true;
+        }
+        String cls = v.getClass().getName();
+        if (cls.contains("Banner") || cls.contains("Cycle") || cls.contains("ViewPager2")) {
+            return true;
+        }
+        return v.canScrollHorizontally(scrollDir);
+    }
+
+    private int invokePagerAdapterCount(View vp) {
+        Method ga = vpGetAdapterMethod;
+        Method gc = pagerAdapterGetCountMethod;
+        if (vp == null || ga == null || gc == null) {
+            return 0;
+        }
+        try {
+            Object adapter = ga.invoke(vp);
+            if (adapter == null) {
+                return 0;
+            }
+            Object count = gc.invoke(adapter);
+            return count instanceof Integer ? ((Integer) count).intValue() : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
     }
 
     private void installRefreshAdHooks(XposedModule module, ClassLoader loader) {

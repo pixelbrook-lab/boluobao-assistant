@@ -162,6 +162,23 @@ public final class NavBarOverlay {
             return;
         }
         overlay.lastSyncUptimeMs = now;
+        syncOverlayFrame(activity, overlay);
+    }
+
+    public static void syncSelectionNow(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        NavBarOverlay overlay = INSTANCES.get(activity);
+        if (overlay == null || overlay.capsuleView == null
+                || !overlay.capsuleView.isAttachedToWindow()) {
+            return;
+        }
+        overlay.lastSyncUptimeMs = SystemClock.uptimeMillis();
+        syncOverlayFrame(activity, overlay);
+    }
+
+    private static void syncOverlayFrame(Activity activity, NavBarOverlay overlay) {
         Window window = activity.getWindow();
         View decor = window != null ? window.getDecorView() : null;
         if (decor != null) {
@@ -171,6 +188,31 @@ public final class NavBarOverlay {
             }
             overlay.refreshState(activity, decor);
         }
+    }
+
+    public static boolean isTouchInsideCapsule(Activity activity, float rawX, float rawY) {
+        if (activity == null) {
+            return false;
+        }
+        NavBarOverlay overlay = INSTANCES.get(activity);
+        if (overlay == null || overlay.capsuleView == null
+                || !overlay.capsuleView.isAttachedToWindow()
+                || overlay.capsuleView.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        overlay.capsuleView.getLocationOnScreen(overlay.tmpLocA);
+        int left = overlay.tmpLocA[0];
+        int top = overlay.tmpLocA[1];
+        return rawX >= left && rawX < left + overlay.capsuleView.getWidth()
+                && rawY >= top && rawY < top + overlay.capsuleView.getHeight();
+    }
+
+    public static NavBarSpec.TabId detectActiveTab(Activity activity, View decor,
+                                                   NavBarSpec.TabId fallback) {
+        if (activity == null || decor == null) {
+            return fallback;
+        }
+        return detectHostSelectedTab(activity, decor, fallback);
     }
 
     public static void onActivityDestroyed(Activity activity) {

@@ -11,6 +11,7 @@ public final class NavBarSpecTest {
         testActivationRules();
         testVisibleTabs();
         testWarmHighlightAndSelectionResolution();
+        testAdjacentTabAndSwipeGesture();
         System.out.println("NavBarSpecTest PASS");
     }
 
@@ -116,6 +117,27 @@ public final class NavBarSpecTest {
                 false, false, false, false,
                 0xFF999999, 0xFF999999, 0xFF999999, 0,
                 NavBarSpec.TabId.LIBRARY) == NavBarSpec.TabId.LIBRARY, "fallback preserved");
+    }
+
+    private static void testAdjacentTabAndSwipeGesture() {
+        List<NavBarSpec.TabItem> three = NavBarSpec.visibleTabs(false, false, true, false);
+        assertTrue(NavBarSpec.adjacentVisibleTab(three, NavBarSpec.TabId.SHELF, false) == null, "shelf left edge no wrap");
+        assertTrue(NavBarSpec.adjacentVisibleTab(three, NavBarSpec.TabId.SHELF, true) == NavBarSpec.TabId.LIBRARY, "shelf -> lib");
+        assertTrue(NavBarSpec.adjacentVisibleTab(three, NavBarSpec.TabId.LIBRARY, false) == NavBarSpec.TabId.SHELF, "lib -> shelf");
+        assertTrue(NavBarSpec.adjacentVisibleTab(three, NavBarSpec.TabId.LIBRARY, true) == NavBarSpec.TabId.MINE, "lib -> mine skips hidden community");
+        assertTrue(NavBarSpec.adjacentVisibleTab(three, NavBarSpec.TabId.MINE, false) == NavBarSpec.TabId.LIBRARY, "mine -> lib");
+        assertTrue(NavBarSpec.adjacentVisibleTab(three, NavBarSpec.TabId.MINE, true) == null, "mine right edge no wrap");
+
+        List<NavBarSpec.TabItem> four = NavBarSpec.visibleTabs(false, false, false, false);
+        assertTrue(NavBarSpec.adjacentVisibleTab(four, NavBarSpec.TabId.LIBRARY, true) == NavBarSpec.TabId.COMMUNITY, "lib -> community");
+        assertTrue(NavBarSpec.adjacentVisibleTab(four, NavBarSpec.TabId.COMMUNITY, true) == NavBarSpec.TabId.MINE, "community -> mine");
+
+        float minPx = 195f;
+        assertTrue(NavBarSpec.isMainSwipeGesture(-220f, 30f, 240L, minPx), "clean left swipe passes");
+        assertTrue(NavBarSpec.isMainSwipeGesture(220f, -40f, 599L, minPx), "clean right swipe passes");
+        assertTrue(!NavBarSpec.isMainSwipeGesture(-180f, 10f, 200L, minPx), "below 60dp rejected");
+        assertTrue(!NavBarSpec.isMainSwipeGesture(-220f, 120f, 200L, minPx), "too diagonal (< 2*|dy|) rejected");
+        assertTrue(!NavBarSpec.isMainSwipeGesture(-220f, 10f, 650L, minPx), "over 600ms rejected");
     }
 
     private static void assertTrue(boolean cond, String msg) {

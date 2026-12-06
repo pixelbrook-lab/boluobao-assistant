@@ -97,6 +97,44 @@ public final class NavBarSpec {
     }
 
     /**
+     * Returns the previous ({@code towardNext == false}) or next ({@code towardNext == true})
+     * visible main tab in host order without wrapping around ends, or {@code null} if at an edge.
+     */
+    public static TabId adjacentVisibleTab(PurifyConfig cfg, TabId current, boolean towardNext) {
+        return adjacentVisibleTab(visibleTabs(cfg), current, towardNext);
+    }
+
+    public static TabId adjacentVisibleTab(List<TabItem> visible, TabId current, boolean towardNext) {
+        if (visible == null || visible.isEmpty() || current == null) {
+            return null;
+        }
+        int idx = -1;
+        for (int i = 0; i < visible.size(); i++) {
+            if (visible.get(i).id == current) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) {
+            return null;
+        }
+        int nextIdx = towardNext ? idx + 1 : idx - 1;
+        if (nextIdx < 0 || nextIdx >= visible.size()) {
+            return null;
+        }
+        return visible.get(nextIdx).id;
+    }
+
+    public static boolean isMainSwipeGesture(float dx, float dy, long durationMs, float minDistancePx) {
+        float absDx = Math.abs(dx);
+        float absDy = Math.abs(dy);
+        return absDx >= minDistancePx
+                && absDx >= 2f * absDy
+                && durationMs >= 0L
+                && durationMs <= 600L;
+    }
+
+    /**
      * Host tab labels use warm orange/coral colors ({@code #FF5D46} / {@code #FF403A}) when selected
      * and achromatic grey ({@code #999999} / {@code #666666}) when idle.
      */

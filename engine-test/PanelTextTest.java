@@ -29,7 +29,7 @@ public final class PanelTextTest {
 
     private static void testGroupSummaryAndCounts() {
         assertEquals("已启用 3 / 9", PanelText.groupSummary(3, 9), "group summary");
-        assertEquals("已启用 1 / 7", PanelText.groupSummary(1, PurifySpec.rulesInGroup(PurifySpec.GROUP_NAV).size()),
+        assertEquals("已启用 1 / 8", PanelText.groupSummary(1, PurifySpec.rulesInGroup(PurifySpec.GROUP_NAV).size()),
                 "nav group total");
         assertEquals("已启用 0 / 0", PanelText.groupSummary(-1, -2), "invalid counts clamped");
         Set<String> enabled = new HashSet<String>();

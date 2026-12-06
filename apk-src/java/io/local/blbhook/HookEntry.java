@@ -310,6 +310,7 @@ public final class HookEntry extends XposedModule {
                     if (self instanceof Activity) {
                         SettingsSheet.onActivityDestroyed((Activity) self);
                         NavBarOverlay.onActivityDestroyed((Activity) self);
+                        ViewSweeper.get().onActivityDestroyed((Activity) self);
                     }
                 } catch (Throwable ignored) {
                 }
