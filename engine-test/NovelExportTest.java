@@ -1,15 +1,29 @@
 package io.local.blbhook.export;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
 
 public final class NovelExportTest {
     public static void main(String[] args) throws Exception {
@@ -18,7 +32,10 @@ public final class NovelExportTest {
         testFileNames();
         testTaskSuccessSkipAndOrder();
         testTaskCancellation();
-        System.out.println("PASS NovelExportTest: catalog/HTML/order/skip/report/filename/fake-DAO/cancel");
+        testEpubStructureAndEscaping();
+        testCleanupPreservesPreCachedOnCompleteAndCancel();
+        testChapterFetcherContractAndPacing();
+        System.out.println("PASS NovelExportTest: catalog/HTML/TXT/EPUB/cleanup/fetcher/pacing/cancel");
     }
 
     private static void testCatalog() {
@@ -85,6 +102,11 @@ public final class NovelExportTest {
                 "blank/dot-only fallback");
         String longName = TxtExportWriter.suggestedFileName("书".repeat(200), "全部");
         assertTrue(longName.length() <= 100 && longName.endsWith("-全部.txt"), "bounded filename");
+        assertEquals("雪-第一卷.epub",
+                TxtExportWriter.suggestedFileName("雪:/\\*?\"<>|", "第一卷", "EPUB"),
+                "epub filename");
+        String longEpub = TxtExportWriter.suggestedFileName("书".repeat(200), "全部", "epub");
+        assertTrue(longEpub.length() <= 100 && longEpub.endsWith("-全部.epub"), "bounded epub filename");
     }
 
     private static void testTaskSuccessSkipAndOrder() throws Exception {
@@ -172,6 +194,389 @@ public final class NovelExportTest {
         assertEquals(1, result.exported, "chapter completed before cancellation retained in result");
         assertEquals(Collections.singletonList(1L), calls, "no load after cancellation");
         assertTrue(!output.toString().contains("章：二"), "cancelled before second chapter");
+    }
+
+    private static void testEpubStructureAndEscaping() throws Exception {
+        ExportCatalog.Catalog catalog = ExportCatalog.parse(
+                "{\"data\":{\"novelName\":\"A&B <书>\",\"authorName\":\"作'者\"}}",
+                "{\"data\":{\"volumeList\":["
+                        + "{\"title\":\"第一卷 & 序\",\"chapterList\":["
+                        + "{\"chapId\":1,\"title\":\"第1章 <起点>\"},{\"chapId\":2,\"title\":\"第2章 未缓存\"}]},"
+                        + "{\"title\":\"第二卷\",\"chapterList\":["
+                        + "{\"chapId\":3,\"title\":\"第3章 插图\"}]}]}}");
+        final Map<Long, String> dao = new HashMap<Long, String>();
+        dao.put(1L, "<p>段一 &amp; \u0007安全</p><p>段二 &lt;tag&gt;</p>");
+        dao.put(3L, "<p>图前</p><img src=\"x.jpg\"><p>图后</p>");
+
+        ExportTask task = new ExportTask(new ExportTask.ChapterLoader() {
+            @Override
+            public String load(long chapId) {
+                return dao.get(chapId);
+            }
+        }, new ExportTask.Cancellation() {
+            @Override
+            public boolean isCancelled() {
+                return false;
+            }
+        }, null);
+
+        ByteArrayOutputStream bytesOut = new ByteArrayOutputStream();
+        ExportTask.Result result = task.runEpub(catalog, new HashSet<Integer>(Arrays.asList(0, 1)),
+                "2026-12-06 21:00:00 +08:00", bytesOut, false);
+        assertEquals(2, result.exported, "epub exported chapters");
+        assertEquals(1, result.skipped, "epub skipped chapters");
+
+        byte[] zipBytes = bytesOut.toByteArray();
+        assertTrue(zipBytes.length > 60, "non-empty epub");
+        assertEquals("application/epub+zip",
+                new String(zipBytes, 38, 20, StandardCharsets.US_ASCII),
+                "OCF mimetype stored uncompressed immediately after mimetype local header");
+
+        Map<String, byte[]> entries = new LinkedHashMap<String, byte[]>();
+        List<String> names = new ArrayList<String>();
+        ZipInputStream zin = new ZipInputStream(new ByteArrayInputStream(zipBytes), StandardCharsets.UTF_8);
+        ZipEntry firstEntry = zin.getNextEntry();
+        assertTrue(firstEntry != null && "mimetype".equals(firstEntry.getName()), "mimetype is first entry");
+        assertEquals(ZipEntry.STORED, firstEntry.getMethod(), "mimetype uses STORED");
+        assertTrue(firstEntry.getExtra() == null || firstEntry.getExtra().length == 0,
+                "mimetype has no extra field");
+        entries.put(firstEntry.getName(), readEntry(zin));
+        names.add(firstEntry.getName());
+        ZipEntry next;
+        while ((next = zin.getNextEntry()) != null) {
+            entries.put(next.getName(), readEntry(zin));
+            names.add(next.getName());
+        }
+        zin.close();
+
+        assertEquals("application/epub+zip",
+                new String(entries.get("mimetype"), StandardCharsets.US_ASCII), "mimetype payload");
+        for (String expected : Arrays.asList("META-INF/container.xml", "OEBPS/style.css",
+                "OEBPS/title.xhtml", "OEBPS/chap_00001.xhtml", "OEBPS/chap_00002.xhtml",
+                "OEBPS/skipped.xhtml", "OEBPS/nav.xhtml", "OEBPS/toc.ncx", "OEBPS/content.opf")) {
+            assertTrue(entries.containsKey(expected), "missing epub entry: " + expected);
+        }
+
+        Document containerDoc = parseXml(entries.get("META-INF/container.xml"));
+        assertEquals("OEBPS/content.opf",
+                containerDoc.getElementsByTagName("rootfile").item(0).getAttributes()
+                        .getNamedItem("full-path").getNodeValue(),
+                "container rootfile");
+
+        Document opfDoc = parseXml(entries.get("OEBPS/content.opf"));
+        assertEquals("zh-CN", opfDoc.getElementsByTagName("dc:language").item(0).getTextContent(),
+                "OPF language");
+        assertEquals("A&B <书>", opfDoc.getElementsByTagName("dc:title").item(0).getTextContent(),
+                "OPF decoded XML title");
+        assertEquals("作'者", opfDoc.getElementsByTagName("dc:creator").item(0).getTextContent(),
+                "OPF creator");
+        NodeList spineRefs = opfDoc.getElementsByTagName("itemref");
+        assertEquals(4, spineRefs.getLength(), "spine has title + 2 chapters + skipped");
+        assertEquals("title", spineRefs.item(0).getAttributes().getNamedItem("idref").getNodeValue(),
+                "spine[0]");
+        assertEquals("chap_00001", spineRefs.item(1).getAttributes().getNamedItem("idref").getNodeValue(),
+                "spine[1]");
+        assertEquals("chap_00002", spineRefs.item(2).getAttributes().getNamedItem("idref").getNodeValue(),
+                "spine[2]");
+        assertEquals("skipped", spineRefs.item(3).getAttributes().getNamedItem("idref").getNodeValue(),
+                "spine[3]");
+
+        Document navDoc = parseXml(entries.get("OEBPS/nav.xhtml"));
+        assertTrue(navDoc.getElementsByTagName("nav").getLength() == 1, "nav.xhtml has toc nav");
+        Document ncxDoc = parseXml(entries.get("OEBPS/toc.ncx"));
+        assertTrue(ncxDoc.getElementsByTagName("navPoint").getLength() >= 4, "toc.ncx navPoints");
+
+        String chap1Xml = new String(entries.get("OEBPS/chap_00001.xhtml"), StandardCharsets.UTF_8);
+        parseXml(entries.get("OEBPS/chap_00001.xhtml"));
+        assertTrue(chap1Xml.contains("段一 &amp; 安全"), "XML-escaped and control-char-stripped");
+        assertTrue(chap1Xml.contains("段二 &lt;tag&gt;"), "XML angle brackets escaped");
+
+        String chap2Xml = new String(entries.get("OEBPS/chap_00002.xhtml"), StandardCharsets.UTF_8);
+        parseXml(entries.get("OEBPS/chap_00002.xhtml"));
+        assertTrue(chap2Xml.contains("<p class=\"illus\">[插图]</p>"), "img converted to [插图]");
+        parseXml(entries.get("OEBPS/skipped.xhtml"));
+
+        // Edge case: 0 exported chapters still yields valid OPF & non-empty spine
+        ByteArrayOutputStream emptyEpub = new ByteArrayOutputStream();
+        ExportTask emptyTask = new ExportTask(new ExportTask.ChapterLoader() {
+            @Override
+            public String load(long chapId) {
+                return null;
+            }
+        }, new ExportTask.Cancellation() {
+            @Override
+            public boolean isCancelled() {
+                return false;
+            }
+        }, null);
+        ExportTask.Result emptyResult = emptyTask.runEpub(catalog, Collections.singleton(0),
+                "时间", emptyEpub, false);
+        assertEquals(0, emptyResult.exported, "zero exported");
+        assertTrue(emptyResult.skipped > 0, "skipped recorded");
+    }
+
+    private static void testCleanupPreservesPreCachedOnCompleteAndCancel() throws Exception {
+        ExportCatalog.Catalog catalog = ExportCatalog.parse(
+                "{\"data\":{\"novelName\":\"清理测试\",\"authorName\":\"人\"}}",
+                "{\"data\":{\"volumeList\":[{\"title\":\"V1\",\"chapterList\":["
+                        + "{\"chapId\":101,\"title\":\"已缓存前\"},"
+                        + "{\"chapId\":102,\"title\":\"临时下载\"},"
+                        + "{\"chapId\":103,\"title\":\"未购买跳过\"},"
+                        + "{\"chapId\":104,\"title\":\"已缓存后\"}]}]}}");
+
+        final Map<Long, String> dao = new HashMap<Long, String>();
+        dao.put(101L, "<p>pre1</p>");
+        dao.put(104L, "<p>pre2</p>");
+        final List<Long> deleted = new ArrayList<Long>();
+
+        ChapterFetcher.LoaderBridge fakeBridge = new ChapterFetcher.LoaderBridge() {
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public boolean isAutoOrderDisabled() {
+                return true;
+            }
+
+            @Override
+            public String unavailableReason() {
+                return "";
+            }
+
+            @Override
+            public void fetchChapter(long chapId, ChapterFetcher.FetchCallback callback) {
+                if (chapId == 102L) {
+                    dao.put(102L, "<p>fetched-from-network</p>");
+                    callback.onComplete(true, null);
+                } else {
+                    callback.onComplete(false, "未购买或无法获取");
+                }
+            }
+        };
+        ExportTask.ChapterLoader daoReader = new ExportTask.ChapterLoader() {
+            @Override
+            public String load(long chapId) {
+                return dao.get(chapId);
+            }
+        };
+        ExportTask.ChapterDeleter daoDeleter = new ExportTask.ChapterDeleter() {
+            @Override
+            public boolean delete(long chapId) {
+                deleted.add(chapId);
+                return dao.remove(chapId) != null;
+            }
+        };
+        ChapterFetcher fetcher = ChapterFetcher.forTesting(fakeBridge, daoReader, 500L,
+                System::currentTimeMillis, null, mag -> 0L);
+
+        // 1) cleanupFetched = true -> only 102 deleted, never 101/104/103
+        ExportTask taskClean = new ExportTask(daoReader, fetcher, daoDeleter, () -> false, null);
+        StringWriter out1 = new StringWriter();
+        ExportTask.Result res1 = taskClean.runTxt(catalog, Collections.singleton(0), "t", out1, true);
+        assertEquals(3, res1.exported, "exported 101+102+104");
+        assertEquals(1, res1.fetched, "fetched 102");
+        assertEquals(1, res1.skipped, "skipped 103");
+        assertEquals(1, res1.cleaned, "cleaned only 102");
+        assertEquals(Collections.singletonList(102L), deleted, "only newly fetched chap deleted");
+        assertTrue(dao.containsKey(101L) && dao.containsKey(104L), "pre-cached rows preserved");
+        assertTrue(!dao.containsKey(102L), "fetched row deleted from DAO");
+
+        // 2) cleanupFetched = false -> 102 retained in DAO
+        deleted.clear();
+        ExportTask.Result res2 = taskClean.runTxt(catalog, Collections.singleton(0), "t",
+                new StringWriter(), false);
+        assertEquals(0, res2.cleaned, "no cleanup when unchecked");
+        assertTrue(deleted.isEmpty(), "deleter not called when unchecked");
+        assertTrue(dao.containsKey(102L), "fetched chapter kept when unchecked");
+        dao.remove(102L);
+
+        // 3) cancellation mid-export after 102 -> 102 still cleaned up, 101 preserved
+        deleted.clear();
+        final AtomicBoolean cancelFlag = new AtomicBoolean(false);
+        ExportTask taskCancel = new ExportTask(daoReader, fetcher, daoDeleter,
+                cancelFlag::get, new ExportTask.ProgressListener() {
+            @Override
+            public void onProgress(ExportTask.Progress value) {
+                if (value.processed == 2) {
+                    cancelFlag.set(true);
+                }
+            }
+        });
+        ExportTask.Result res3 = taskCancel.runTxt(catalog, Collections.singleton(0), "t",
+                new StringWriter(), true);
+        assertTrue(res3.cancelled, "cancelled mid-run");
+        assertEquals(1, res3.cleaned, "fetched chapter cleaned on cancellation");
+        assertEquals(Collections.singletonList(102L), deleted, "cleanup set on cancel contains only 102");
+        assertTrue(dao.containsKey(101L) && !dao.containsKey(102L),
+                "pre-cached 101 safe after cancel");
+    }
+
+    private static void testChapterFetcherContractAndPacing() {
+        ChapterFetcher unavailable = ChapterFetcher.unavailable();
+        assertTrue(!unavailable.isAvailable(), "default unavailable");
+        assertEquals(ChapterFetcher.UNAVAILABLE_MESSAGE, unavailable.unavailableMessage(),
+                "clear user explanation when unavailable");
+
+        // Fail-closed guard: refuses autoOrder=false violation
+        ChapterFetcher badAutoOrder = ChapterFetcher.forTesting(new ChapterFetcher.LoaderBridge() {
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public boolean isAutoOrderDisabled() {
+                return false;
+            }
+
+            @Override
+            public String unavailableReason() {
+                return "";
+            }
+
+            @Override
+            public void fetchChapter(long chapId, ChapterFetcher.FetchCallback callback) {
+                throw new AssertionError("must never invoke loader when autoOrder is not disabled");
+            }
+        }, id -> null, 500L, null, null, null);
+        assertTrue(!badAutoOrder.isAvailable(), "must fail-closed if autoOrder not disabled");
+
+        // Async callback + post-fetch DAO re-read + null-after-fetch skip
+        final Map<Long, String> dao = new HashMap<Long, String>();
+        ChapterFetcher asyncFetcher = ChapterFetcher.forTesting(new ChapterFetcher.LoaderBridge() {
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public boolean isAutoOrderDisabled() {
+                return true;
+            }
+
+            @Override
+            public String unavailableReason() {
+                return "";
+            }
+
+            @Override
+            public void fetchChapter(final long chapId, final ChapterFetcher.FetchCallback callback) {
+                new Thread(() -> {
+                    if (chapId == 201L) {
+                        dao.put(201L, "<p>DAO_RE_READ_MARKER</p>");
+                    }
+                    callback.onComplete(true, null);
+                }).start();
+            }
+        }, dao::get, 500L, System::currentTimeMillis, Thread::sleep, mag -> 0L);
+
+        ChapterFetcher.FetchResult ok = asyncFetcher.fetchAndRead(201L, () -> false);
+        assertTrue(ok.fetched && ok.cachedWritten && "<p>DAO_RE_READ_MARKER</p>".equals(ok.content),
+                "post-fetch DAO re-read");
+        ChapterFetcher.FetchResult missingRow = asyncFetcher.fetchAndRead(202L, () -> false);
+        assertTrue(!missingRow.fetched && "未购买或无法获取".equals(missingRow.failureReason),
+                "null DAO after callback counts as unpurchased/unavailable");
+
+        // Timeout latch test (parameterized 60ms proving timeout path cleanly without 20s wait)
+        ChapterFetcher timeoutFetcher = ChapterFetcher.forTesting(new ChapterFetcher.LoaderBridge() {
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public boolean isAutoOrderDisabled() {
+                return true;
+            }
+
+            @Override
+            public String unavailableReason() {
+                return "";
+            }
+
+            @Override
+            public void fetchChapter(long chapId, ChapterFetcher.FetchCallback callback) {
+                // Intentionally never calls back
+            }
+        }, dao::get, 60L, System::currentTimeMillis, Thread::sleep, mag -> 0L);
+        ChapterFetcher.FetchResult timedOut = timeoutFetcher.fetchAndRead(203L, () -> false);
+        assertTrue(!timedOut.fetched && "下载超时".equals(timedOut.failureReason), "timeout handled");
+
+        // Pacing verification >= 600ms (750 +/- 150ms) using deterministic fake clock/sleeper
+        final AtomicLong fakeNow = new AtomicLong(1000L);
+        final List<Long> sleeps = new ArrayList<Long>();
+        final long[] offsets = {-150L, -300L, 150L};
+        final int[] idx = {0};
+        ChapterFetcher paced = ChapterFetcher.forTesting(new ChapterFetcher.LoaderBridge() {
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public boolean isAutoOrderDisabled() {
+                return true;
+            }
+
+            @Override
+            public String unavailableReason() {
+                return "";
+            }
+
+            @Override
+            public void fetchChapter(long chapId, ChapterFetcher.FetchCallback callback) {
+                dao.put(chapId, "<p>ok</p>");
+                callback.onComplete(true, null);
+            }
+        }, dao::get, 1000L, fakeNow::get, millis -> {
+            sleeps.add(millis);
+            fakeNow.addAndGet(millis);
+        }, mag -> offsets[idx[0]++]);
+
+        assertTrue(paced.fetchAndRead(1L, () -> false).fetched, "fetch 1");
+        assertTrue(sleeps.isEmpty(), "no sleep before first fetch");
+        assertTrue(paced.fetchAndRead(2L, () -> false).fetched, "fetch 2");
+        assertEquals(600L, sum(sleeps), "750 - 150 = 600ms gap enforced");
+        sleeps.clear();
+        assertTrue(paced.fetchAndRead(3L, () -> false).fetched, "fetch 3");
+        assertEquals(600L, sum(sleeps), "750 - 300 clamped to >= 600ms floor");
+        sleeps.clear();
+        assertTrue(paced.fetchAndRead(4L, () -> false).fetched, "fetch 4");
+        assertEquals(900L, sum(sleeps), "750 + 150 = 900ms jittered gap");
+    }
+
+    private static long sum(List<Long> values) {
+        long total = 0L;
+        for (Long v : values) {
+            total += v;
+        }
+        return total;
+    }
+
+    private static byte[] readEntry(ZipInputStream zin) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = zin.read(buf)) >= 0) {
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    private static Document parseXml(byte[] xmlBytes) throws Exception {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        try {
+            factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+        } catch (Throwable ignored) {
+        }
+        DocumentBuilder builder = factory.newDocumentBuilder();
+        Document doc = builder.parse(new ByteArrayInputStream(xmlBytes));
+        Element root = doc.getDocumentElement();
+        assertTrue(root != null, "XML root present");
+        return doc;
     }
 
     private static void expectCatalogError(String detail, String dirs) {

@@ -9,9 +9,7 @@ import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
-import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.util.TypedValue;
@@ -55,6 +53,10 @@ public final class NovelExportSheet {
     private final LinearLayout volumeCard;
     private final TextView selectAll;
     private final TextView selectNone;
+    private final TextView noteView;
+    private final TextView txtPill;
+    private final TextView epubPill;
+    private final CheckBox cleanupCheck;
     private final ProgressBar progressBar;
     private TextView exportButton;
     private TextView cancelButton;
@@ -63,6 +65,8 @@ public final class NovelExportSheet {
 
     private ExportCatalog.Catalog renderedCatalog;
     private NovelExportService.State currentState;
+    private ExportTask.Format selectedFormat = ExportTask.Format.TXT;
+    private boolean formatLockedByUser;
     private boolean dismissing;
 
     private NovelExportSheet(final Activity activity) {
@@ -113,7 +117,7 @@ public final class NovelExportSheet {
         authorLp.topMargin = theme.dp(4);
         content.addView(bookAuthor, authorLp);
         status = label("正在读取书籍与目录…", 12f, theme.textSecondary, false);
-        status.setMaxLines(4);
+        status.setMaxLines(5);
         LinearLayout.LayoutParams statusLp = wrap();
         statusLp.topMargin = theme.dp(8);
         content.addView(status, statusLp);
@@ -139,35 +143,43 @@ public final class NovelExportSheet {
         volumesLp.topMargin = theme.dp(6);
         content.addView(volumeCard, volumesLp);
 
-        TextView note = label("仅导出官方 App 已缓存（已下载）的章节，未缓存章节将跳过",
-                12f, theme.textSecondary, false);
-        note.setPadding(theme.dp(12), theme.dp(10), theme.dp(12), theme.dp(10));
-        note.setBackground(rounded(theme.paleAccent, theme.dp(8)));
-        LinearLayout.LayoutParams noteLp = wrap();
-        noteLp.topMargin = theme.dp(10);
-        content.addView(note, noteLp);
-
         LinearLayout format = new LinearLayout(activity);
         format.setOrientation(LinearLayout.HORIZONTAL);
         format.setGravity(Gravity.CENTER_VERTICAL);
         format.addView(label("格式", 14f, theme.textPrimary, true),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView txt = pill("TXT", theme.brand, theme.paleAccent);
-        format.addView(txt);
-        TextView epub = pill("EPUB（即将支持）", theme.hint, theme.cardBackground);
-        epub.setEnabled(false);
-        epub.setAlpha(0.55f);
+        txtPill = pill("TXT");
+        format.addView(txtPill);
+        epubPill = pill("EPUB");
         LinearLayout.LayoutParams epubLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         epubLp.leftMargin = theme.dp(8);
-        format.addView(epub, epubLp);
+        format.addView(epubPill, epubLp);
         LinearLayout.LayoutParams formatLp = wrap();
         formatLp.topMargin = theme.dp(12);
         content.addView(format, formatLp);
 
+        LinearLayout optionsCard = new LinearLayout(activity);
+        optionsCard.setOrientation(LinearLayout.VERTICAL);
+        optionsCard.setBackground(rounded(theme.cardBackground, theme.radiusCard));
+        cleanupCheck = styledCheckBox("导出后清除本次临时下载的章节", true);
+        optionsCard.addView(cleanupCheck, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams optionsLp = wrap();
+        optionsLp.topMargin = theme.dp(10);
+        content.addView(optionsCard, optionsLp);
+
+        noteView = label(service.autoFetchStatusMessage(), 12f, theme.textSecondary, false);
+        noteView.setPadding(theme.dp(12), theme.dp(10), theme.dp(12), theme.dp(10));
+        noteView.setBackground(rounded(theme.paleAccent, theme.dp(8)));
+        LinearLayout.LayoutParams noteLp = wrap();
+        noteLp.topMargin = theme.dp(10);
+        content.addView(noteView, noteLp);
+
         progressBar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setIndeterminate(true);
         progressBar.setIndeterminateTintList(ColorStateList.valueOf(theme.brand));
+        progressBar.setProgressTintList(ColorStateList.valueOf(theme.brand));
         progressBar.setVisibility(View.GONE);
         LinearLayout.LayoutParams progressLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(3));
@@ -182,12 +194,13 @@ public final class NovelExportSheet {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         sheet.addView(buildButtons());
 
-        int height = (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.82f);
+        int height = (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.84f);
         FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.BOTTOM);
         scrim.addView(sheet, sheetLp);
         dialog.setContentView(scrim);
         wireActions();
+        refreshFormatPills(true);
         dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface d) {
@@ -262,6 +275,7 @@ public final class NovelExportSheet {
             return;
         }
         currentState = next;
+        noteView.setText(service.autoFetchStatusMessage());
         ExportCatalog.Catalog catalog = next.catalog;
         if (catalog != null) {
             bookTitle.setText(catalog.title);
@@ -271,7 +285,7 @@ public final class NovelExportSheet {
             }
         } else {
             bookTitle.setText(next.stage == NovelExportService.Stage.FAILED
-                    ? "小说导出（TXT）" : "正在读取书籍…");
+                    ? "小说导出" : "正在读取书籍…");
             bookAuthor.setText("");
             renderedCatalog = null;
             volumeChecks.clear();
@@ -281,26 +295,44 @@ public final class NovelExportSheet {
         status.setTextColor(next.stage == NovelExportService.Stage.FAILED
                 ? theme.danger : next.stage == NovelExportService.Stage.COMPLETE
                 ? theme.success : theme.textSecondary);
+
         boolean preparing = next.stage == NovelExportService.Stage.PREPARING;
         boolean exporting = next.stage == NovelExportService.Stage.EXPORTING;
-        boolean picker = next.stage == NovelExportService.Stage.PICKER;
-        boolean ready = next.stage == NovelExportService.Stage.READY
-                || next.stage == NovelExportService.Stage.CANCELLED
-                || next.stage == NovelExportService.Stage.FAILED;
-        progressBar.setVisibility(preparing || exporting ? View.VISIBLE : View.GONE);
-        exportButton.setEnabled(ready && catalog != null);
+        boolean interactive = !preparing && !exporting;
+        if (!formatLockedByUser && next.format != null
+                && (exporting || next.stage == NovelExportService.Stage.COMPLETE)) {
+            selectedFormat = next.format;
+        }
+        if (exporting) {
+            progressBar.setVisibility(View.VISIBLE);
+            if (next.total > 0) {
+                progressBar.setIndeterminate(false);
+                progressBar.setMax(next.total);
+                progressBar.setProgress(next.processed);
+            } else {
+                progressBar.setIndeterminate(true);
+            }
+        } else if (preparing) {
+            progressBar.setVisibility(View.VISIBLE);
+            progressBar.setIndeterminate(true);
+        } else {
+            progressBar.setVisibility(View.GONE);
+        }
+
+        exportButton.setEnabled(interactive && catalog != null);
         exportButton.setAlpha(exportButton.isEnabled() ? 1f : 0.45f);
-        exportButton.setText(next.stage == NovelExportService.Stage.COMPLETE
-                ? "已完成" : "选择位置并导出");
-        exportButton.setVisibility(next.stage == NovelExportService.Stage.COMPLETE
-                ? View.GONE : View.VISIBLE);
-        cancelButton.setText(preparing || exporting || picker ? "取消" : "关闭");
-        selectAll.setEnabled(catalog != null && ready);
-        selectNone.setEnabled(catalog != null && ready);
+        exportButton.setText("导出");
+        exportButton.setVisibility(View.VISIBLE);
+        cancelButton.setText(preparing || exporting ? "取消" : "关闭");
+        selectAll.setEnabled(catalog != null && interactive);
+        selectNone.setEnabled(catalog != null && interactive);
         selectAll.setAlpha(selectAll.isEnabled() ? 1f : 0.45f);
         selectNone.setAlpha(selectNone.isEnabled() ? 1f : 0.45f);
+        cleanupCheck.setEnabled(interactive);
+        cleanupCheck.setAlpha(interactive ? 1f : 0.55f);
+        refreshFormatPills(interactive);
         for (CheckBox check : volumeChecks) {
-            check.setEnabled(ready);
+            check.setEnabled(interactive);
         }
     }
 
@@ -310,20 +342,38 @@ public final class NovelExportSheet {
         volumeCard.removeAllViews();
         for (int index = 0; index < catalog.volumes.size(); index++) {
             ExportCatalog.Volume volume = catalog.volumes.get(index);
-            CheckBox check = new CheckBox(activity);
-            check.setText(volume.title + "（" + volume.chapters.size() + " 章）");
-            check.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-            check.setTextColor(theme.textPrimary);
-            check.setButtonTintList(new ColorStateList(
-                    new int[][] {new int[] {android.R.attr.state_checked}, new int[] {}},
-                    new int[] {theme.brand, theme.textSecondary}));
-            check.setChecked(true);
-            check.setMinHeight(theme.dp(48));
-            check.setPadding(theme.dp(12), theme.dp(5), theme.dp(12), theme.dp(5));
+            CheckBox check = styledCheckBox(
+                    volume.title + "（" + volume.chapters.size() + " 章）", true);
             volumeChecks.add(check);
             volumeCard.addView(check, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
+    }
+
+    private CheckBox styledCheckBox(String text, boolean checked) {
+        CheckBox check = new CheckBox(activity);
+        check.setText(text);
+        check.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        check.setTextColor(theme.textPrimary);
+        check.setButtonTintList(new ColorStateList(
+                new int[][] {new int[] {android.R.attr.state_checked}, new int[] {}},
+                new int[] {theme.brand, theme.textSecondary}));
+        check.setChecked(checked);
+        check.setMinHeight(theme.dp(46));
+        check.setPadding(theme.dp(12), theme.dp(5), theme.dp(12), theme.dp(5));
+        return check;
+    }
+
+    private void refreshFormatPills(boolean enabled) {
+        styleFormatPill(txtPill, selectedFormat == ExportTask.Format.TXT, enabled);
+        styleFormatPill(epubPill, selectedFormat == ExportTask.Format.EPUB, enabled);
+    }
+
+    private void styleFormatPill(TextView pill, boolean selected, boolean enabled) {
+        pill.setEnabled(enabled);
+        pill.setAlpha(enabled ? 1f : 0.55f);
+        pill.setTextColor(selected ? theme.brand : theme.textSecondary);
+        pill.setBackground(rounded(selected ? theme.paleAccent : theme.cardBackground, theme.dp(14)));
     }
 
     private void wireActions() {
@@ -337,6 +387,18 @@ public final class NovelExportSheet {
             @Override
             public void onClick(View v) {
                 setAll(false);
+            }
+        });
+        txtPill.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectFormat(ExportTask.Format.TXT);
+            }
+        });
+        epubPill.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectFormat(ExportTask.Format.EPUB);
             }
         });
         exportButton.setOnClickListener(new View.OnClickListener() {
@@ -354,7 +416,9 @@ public final class NovelExportSheet {
                 }
                 NovelExportService.State state = currentState;
                 if (state != null && state.catalog != null) {
-                    service.launch(activity, state.catalog, selected);
+                    formatLockedByUser = false;
+                    service.launch(activity, state.catalog, selected,
+                            selectedFormat, cleanupCheck.isChecked());
                 }
             }
         });
@@ -363,14 +427,22 @@ public final class NovelExportSheet {
             public void onClick(View v) {
                 NovelExportService.State state = currentState;
                 if (state != null && (state.stage == NovelExportService.Stage.PREPARING
-                        || state.stage == NovelExportService.Stage.EXPORTING
-                        || state.stage == NovelExportService.Stage.PICKER)) {
+                        || state.stage == NovelExportService.Stage.EXPORTING)) {
                     service.cancel();
                 } else {
                     dismiss();
                 }
             }
         });
+    }
+
+    private void selectFormat(ExportTask.Format format) {
+        if (!txtPill.isEnabled()) {
+            return;
+        }
+        formatLockedByUser = true;
+        selectedFormat = format;
+        refreshFormatPills(true);
     }
 
     private void setAll(boolean checked) {
@@ -394,7 +466,7 @@ public final class NovelExportSheet {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(theme.dp(16), 0, theme.dp(8), 0);
-        TextView title = label("小说导出（TXT）", 17f, theme.textPrimary, true);
+        TextView title = label("小说导出", 17f, theme.textPrimary, true);
         header.addView(title, new LinearLayout.LayoutParams(
                 0, theme.dp(48), 1f));
         TextView close = label("✕", 18f, theme.textSecondary, false);
@@ -417,10 +489,10 @@ public final class NovelExportSheet {
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setPadding(theme.dp(16), theme.dp(8), theme.dp(16), theme.dp(12));
         cancelButton = actionButton("取消", theme.textSecondary, theme.cardBackground);
-        buttons.addView(cancelButton, new LinearLayout.LayoutParams(0, theme.dp(46), 0.32f));
-        exportButton = actionButton("选择位置并导出", Color.WHITE, theme.brand);
+        buttons.addView(cancelButton, new LinearLayout.LayoutParams(0, theme.dp(46), 0.34f));
+        exportButton = actionButton("导出", Color.WHITE, theme.brand);
         exportButton.setEnabled(false);
-        LinearLayout.LayoutParams exportLp = new LinearLayout.LayoutParams(0, theme.dp(46), 0.68f);
+        LinearLayout.LayoutParams exportLp = new LinearLayout.LayoutParams(0, theme.dp(46), 0.66f);
         exportLp.leftMargin = theme.dp(10);
         buttons.addView(exportButton, exportLp);
         return buttons;
@@ -444,11 +516,13 @@ public final class NovelExportSheet {
         return button;
     }
 
-    private TextView pill(String text, int color, int background) {
-        TextView view = label(text, 12f, color, true);
+    private TextView pill(String text) {
+        TextView view = label(text, 12f, theme.textSecondary, true);
         view.setGravity(Gravity.CENTER);
-        view.setPadding(theme.dp(12), theme.dp(6), theme.dp(12), theme.dp(6));
-        view.setBackground(rounded(background, theme.dp(14)));
+        view.setMinWidth(theme.dp(64));
+        view.setMinHeight(theme.dp(36));
+        view.setPadding(theme.dp(14), theme.dp(6), theme.dp(14), theme.dp(6));
+        view.setClickable(true);
         return view;
     }
 

@@ -56,7 +56,7 @@ import io.github.libxposed.api.XposedModule;
 import io.local.blbhook.sfacg.MiniJson;
 
 public final class ChapterProbe {
-    public static final boolean ENABLED = true;
+    public static final boolean ENABLED = false;
 
     private static final String TAG = "BLBHook";
     private static final String API_HOST = "api.sfacg.com";

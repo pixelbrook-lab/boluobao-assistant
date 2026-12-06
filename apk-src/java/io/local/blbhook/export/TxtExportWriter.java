@@ -103,13 +103,19 @@ public final class TxtExportWriter {
     }
 
     public static String suggestedFileName(String title, String volume) {
+        return suggestedFileName(title, volume, "txt");
+    }
+
+    public static String suggestedFileName(String title, String volume, String extension) {
         String safeTitle = sanitizePart(title, "小说");
         String safeVolume = sanitizePart(volume, "全部");
-        int maximumTitle = Math.max(1, 92 - safeVolume.length() - 5);
+        String safeExt = sanitizePart(extension, "txt").toLowerCase(Locale.ROOT);
+        String suffix = "-" + safeVolume + "." + safeExt;
+        int maximumTitle = Math.max(1, 92 - suffix.length());
         if (safeTitle.length() > maximumTitle) {
             safeTitle = safeTitle.substring(0, maximumTitle);
         }
-        return safeTitle + "-" + safeVolume + ".txt";
+        return safeTitle + suffix;
     }
 
     static void writeHeader(Writer output, ExportCatalog.Catalog catalog, String exportedAt)

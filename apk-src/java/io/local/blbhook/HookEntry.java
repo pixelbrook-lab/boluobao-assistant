@@ -183,13 +183,6 @@ public final class HookEntry extends XposedModule {
                             (Activity) chain.getThisObject(), (Integer) requestCode,
                             (Integer) chain.getArg(1), (android.content.Intent) chain.getArg(2));
                 }
-                if (requestCode instanceof Integer
-                        && NovelExportService.get().handlesRequest((Integer) requestCode)
-                        && chain.getThisObject() instanceof Activity) {
-                    NovelExportService.get().onActivityResult(
-                            (Activity) chain.getThisObject(), (Integer) requestCode,
-                            (Integer) chain.getArg(1), (android.content.Intent) chain.getArg(2));
-                }
                 return result;
             });
             safeInfo("Host activity result bridge ready");
@@ -278,13 +271,6 @@ public final class HookEntry extends XposedModule {
                             && ShelfExportService.get().handlesRequest((Integer) requestCode)
                             && chain.getThisObject() instanceof Activity) {
                         ShelfExportService.get().onActivityResult(
-                                (Activity) chain.getThisObject(), (Integer) requestCode,
-                                (Integer) chain.getArg(1), (android.content.Intent) chain.getArg(2));
-                    }
-                    if (requestCode instanceof Integer
-                            && NovelExportService.get().handlesRequest((Integer) requestCode)
-                            && chain.getThisObject() instanceof Activity) {
-                        NovelExportService.get().onActivityResult(
                                 (Activity) chain.getThisObject(), (Integer) requestCode,
                                 (Integer) chain.getArg(1), (android.content.Intent) chain.getArg(2));
                     }

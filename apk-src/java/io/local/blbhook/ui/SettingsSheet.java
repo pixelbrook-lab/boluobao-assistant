@@ -57,7 +57,7 @@ import io.local.blbhook.sfacg.BgScheduleMath;
  * in code using {@link HostTheme} so the sheet follows Boluobao's light/dark palette.
  */
 public final class SettingsSheet {
-    public static final String MODULE_VERSION = "0.6.0";
+    public static final String MODULE_VERSION = "0.6.1";
     public static final String HOST_VERSION = "5.2.96";
 
     private static final String TAG = "BLBHook";
@@ -601,7 +601,7 @@ public final class SettingsSheet {
             groupSummaries.put(group.id, summary);
         }
         card.addView(hairline());
-        addMainRow(card, "阅读与备份", "书架清单 / 小说 TXT 缓存导出", PAGE_BACKUP, "阅读与备份");
+        addMainRow(card, "阅读与备份", "书架清单 / 小说 TXT·EPUB 导出", PAGE_BACKUP, "阅读与备份");
         card.addView(hairline());
         aboutSummary = addMainRow(card, "关于", PanelText.aboutSummary(MODULE_VERSION, HOST_VERSION),
                 PAGE_ABOUT, "关于");
@@ -1030,8 +1030,8 @@ public final class SettingsSheet {
         novelRow.setPadding(theme.dp(16), theme.dp(10), theme.dp(14), theme.dp(10));
         novelRow.setClickable(true);
         novelRow.setForeground(ripple(0x22FF403A, 0f));
-        novelRow.addView(label("小说导出（TXT）", 15f, theme.textPrimary, false));
-        TextView novelSubtitle = label("仅导出官方 App 已缓存章节；需先打开书籍详情页",
+        novelRow.addView(label("小说导出", 15f, theme.textPrimary, false));
+        TextView novelSubtitle = label("支持 TXT 与 EPUB，导出至 Download/菠萝包助手；需先打开书籍详情页",
                 12f, theme.textSecondary, false);
         LinearLayout.LayoutParams novelSubtitleLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);

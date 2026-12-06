@@ -22,6 +22,7 @@ public final class ChapterCacheAccess {
 
     private static volatile Object chapterContentDao;
     private static volatile Method loadMethod;
+    private static volatile Method deleteMethod;
     private static volatile Method getContentMethod;
     private static volatile Class<?> daoType;
     private static volatile Class<?> contentType;
@@ -38,10 +39,11 @@ public final class ChapterCacheAccess {
             ClassLoader loader = application.getClassLoader();
             final Class<?> exactDao = Class.forName(DAO_CLASS, false, loader);
             Class<?> exactContent = Class.forName(CONTENT_CLASS, false, loader);
-            Method declaredLoad = findDeclaredLoad(exactDao);
+            Method declaredLoad = findDeclaredMethod(exactDao, "load", long.class, Object.class);
             if (declaredLoad == null || Modifier.isStatic(declaredLoad.getModifiers())) {
                 throw new NoSuchMethodException("ChapterContentDao inherited load(long)");
             }
+            Method declaredDelete = findDeclaredMethod(exactDao, "delete", long.class, boolean.class);
             Method contentGetter = exactContent.getDeclaredMethod("getContent");
             if (!String.class.equals(contentGetter.getReturnType())) {
                 throw new NoSuchMethodException("ChapterContent.getContent():String");
@@ -49,8 +51,15 @@ public final class ChapterCacheAccess {
             daoType = exactDao;
             contentType = exactContent;
             loadMethod = declaredLoad;
-            getContentMethod = contentGetter;
             declaredLoad.setAccessible(true);
+            if (declaredDelete != null && !Modifier.isStatic(declaredDelete.getModifiers())
+                    && boolean.class.equals(declaredDelete.getReturnType())) {
+                declaredDelete.setAccessible(true);
+                deleteMethod = declaredDelete;
+            } else {
+                deleteMethod = null;
+            }
+            getContentMethod = contentGetter;
             contentGetter.setAccessible(true);
             module.hook(declaredLoad).setId("blbhook-chapter-cache-dao").intercept(chain -> {
                 Object self = chain.getThisObject();
@@ -62,9 +71,11 @@ public final class ChapterCacheAccess {
             });
             failure = "请先打开任意章节一次，以启用缓存导出";
             Log.i(TAG, "Chapter cache DAO capture ready declared="
-                    + declaredLoad.getDeclaringClass().getName() + ".load(long)");
+                    + declaredLoad.getDeclaringClass().getName() + ".load(long)"
+                    + " deleteReady=" + (deleteMethod != null));
         } catch (Throwable error) {
             chapterContentDao = null;
+            deleteMethod = null;
             failure = "当前宿主版本不支持缓存导出";
             Log.e(TAG, "Chapter cache DAO capture unavailable: "
                     + error.getClass().getSimpleName());
@@ -73,6 +84,10 @@ public final class ChapterCacheAccess {
 
     public static boolean isReady() {
         return chapterContentDao != null && loadMethod != null && getContentMethod != null;
+    }
+
+    public static boolean canDelete() {
+        return chapterContentDao != null && deleteMethod != null;
     }
 
     public static String unavailableMessage() {
@@ -102,6 +117,28 @@ public final class ChapterCacheAccess {
         return result;
     }
 
+    public static boolean delete(long chapId) throws Exception {
+        Object receiver = chapterContentDao;
+        Method method = deleteMethod;
+        if (receiver == null || method == null) {
+            throw new IllegalStateException("ChapterContentDao delete(long) is unavailable");
+        }
+        Object result;
+        try {
+            result = method.invoke(receiver, chapId);
+        } catch (InvocationTargetException error) {
+            Throwable cause = error.getTargetException();
+            if (cause instanceof Exception) {
+                throw (Exception) cause;
+            }
+            throw error;
+        }
+        if (!(result instanceof Boolean)) {
+            throw new IllegalStateException("Unexpected ChapterContentDao delete result type");
+        }
+        return ((Boolean) result).booleanValue();
+    }
+
     public static String contentOf(Object chapterContent) throws Exception {
         if (chapterContent == null) {
             return null;
@@ -126,7 +163,8 @@ public final class ChapterCacheAccess {
         }
     }
 
-    private static Method findDeclaredLoad(Class<?> concreteDao) {
+    private static Method findDeclaredMethod(Class<?> concreteDao, String name,
+                                             Class<?> paramType, Class<?> preferredReturn) {
         Queue<Class<?>> pending = new ArrayDeque<Class<?>>();
         Set<Class<?>> visited = new HashSet<Class<?>>();
         pending.add(concreteDao);
@@ -138,11 +176,11 @@ public final class ChapterCacheAccess {
             }
             for (Method method : current.getDeclaredMethods()) {
                 Class<?>[] parameters = method.getParameterTypes();
-                if (!"load".equals(method.getName()) || parameters.length != 1
-                        || parameters[0] != long.class) {
+                if (!name.equals(method.getName()) || parameters.length != 1
+                        || parameters[0] != paramType) {
                     continue;
                 }
-                if (Object.class.equals(method.getReturnType())) {
+                if (preferredReturn.equals(method.getReturnType())) {
                     return method;
                 }
                 if (fallback == null) {
