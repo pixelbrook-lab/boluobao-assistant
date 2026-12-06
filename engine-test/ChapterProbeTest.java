@@ -190,6 +190,26 @@ public final class ChapterProbeTest {
         assertEquals("utf8-cjk", ChapterProbe.byteHeuristic("中".repeat(100)
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         assertEquals("other", ChapterProbe.byteHeuristic(new byte[200]));
+
+        java.util.Map<String, Object> extras = new java.util.LinkedHashMap<String, Object>();
+        extras.put("novelId", 123456L);
+        extras.put("chapterTitle", "SECRET_TITLE_DO_NOT_LOG");
+        extras.put("autoOrder", false);
+        extras.put("chapIds", java.util.Arrays.asList(101L, 102L, 103L));
+        String extrasFormatted = ChapterProbe.formatExtrasMap(extras);
+        assertContains(extrasFormatted, "novelId:Long(123…56)");
+        assertContains(extrasFormatted, "chapterTitle:String(len=23)");
+        assertContains(extrasFormatted, "autoOrder:Boolean(false)");
+        assertContains(extrasFormatted, "size=3");
+        assertNotContains(extrasFormatted, "SECRET_TITLE_DO_NOT_LOG");
+        assertEquals("true", Boolean.toString(ChapterProbe.containsDownloadKeyword(
+                "com.sf.ui.novel.reader.download.ReaderDownloadActivity")));
+        assertEquals("false", Boolean.toString(ChapterProbe.containsDownloadKeyword(
+                "com.sf.ui.novel.detail.NovelDetailListActivity")));
+        String dlNet = ChapterProbe.formatDlNetSummary(10L, 25L, "[false]", "[200]", 1200L, 4800L, 30000L);
+        assertContains(dlNet, "[DL-NET] window5s count=10 total=25 autoOrder=[false] codes=[200]");
+        assertContains(dlNet, "minBytes=1200 maxBytes=4800 totalBytes=30000");
+
         System.out.println("PASS ChapterProbeTest: data schema, ranges, stack, draw census, access heuristics");
     }
 

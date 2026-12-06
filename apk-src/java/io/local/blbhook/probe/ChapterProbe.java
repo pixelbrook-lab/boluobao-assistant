@@ -2,6 +2,13 @@ package io.local.blbhook.probe;
 
 import android.app.Activity;
 import android.app.Application;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -26,6 +33,7 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -33,6 +41,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Enumeration;
@@ -46,17 +55,22 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import dalvik.system.BaseDexClassLoader;
 import dalvik.system.DexFile;
 import io.github.libxposed.api.XposedModule;
+import io.local.blbhook.HostHooks;
 import io.local.blbhook.sfacg.MiniJson;
 
 public final class ChapterProbe {
-    public static final boolean ENABLED = false;
+    public static final boolean ENABLED = true;
 
     private static final String TAG = "BLBHook";
     private static final String API_HOST = "api.sfacg.com";
@@ -81,7 +95,66 @@ public final class ChapterProbe {
     private static final int MAX_FETCH_EVENTS_PER_METHOD = 8;
     private static final int MAX_LVM_REFLECTION_LINES = 150;
     private static final int MAX_LVM_HOOKS = 15;
+    private static final int MAX_DL_METHOD_LINES = 400;
+    private static final int MAX_DL_HOOKS = 200;
+    private static final int MAX_DL_EVENTS_PER_METHOD = 12;
+    private static final int MAX_DL_NET_CALL_EVENTS = 16;
     private static final long READER_WINDOW_MS = 25000L;
+    private static final long DOWNLOAD_WINDOW_MS = 120000L;
+    private static final String[] MANIFEST_DOWNLOAD_SERVICES = {
+            "com.liulishuo.filedownloader.services.FileDownloadService$SharedMainProcessService",
+            "com.liulishuo.filedownloader.services.FileDownloadService$SeparateProcessService",
+            "com.anythink.china.common.service.ApkDownloadService",
+            "com.beizi.ad.DownloadService",
+            "com.beizi.fusion.asnp.adn.ad.download.service.DownloadService",
+            "cj.mobile.fw.download.DownloadService",
+            "cj.mobile.szy.base.services.ApkDownloadService",
+            "com.smartdigimkt.dlopt.common.service.ApkDownloadService",
+            "com.qq.e.comm.DownloadService",
+            "com.ss.android.socialbase.appdownloader.DownloadHandlerService",
+            "com.ss.android.socialbase.downloader.downloader.IndependentProcessDownloadService",
+            "com.ss.android.socialbase.downloader.notification.DownloadNotificationService",
+            "com.ss.android.socialbase.downloader.downloader.DownloadService",
+            "com.ss.android.socialbase.downloader.impls.DownloadHandleService",
+            "com.ss.android.socialbase.downloader.downloader.SqlDownloadCacheService",
+            "com.ja.adx.qiming.biz.download.service.DownloadNoticeService",
+            "com.fl.saas.adx.base.download.DownloadService",
+            "com.sf.ui.my.novel.manage.SynchronizationService"
+    };
+    private static final String[] MANIFEST_DOWNLOAD_ACTIVITIES = {
+            "com.sf.ui.novel.reader.download.DelNovelDownloadActivity",
+            "com.sf.ui.novel.reader.download.ReaderDownloadActivity",
+            "com.sf.ui.novel.reader.onekeycache.ReaderOneKeyCacheActivity",
+            "com.sf.ui.novel.download.DownloadActivity",
+            "com.sf.ui.album.download.AlbumChapterManageActivity",
+            "com.sf.ui.album.download.AlbumChapterManageActivity2",
+            "com.dy.sf.ui.novel.download.DownloadActivity",
+            "com.dy.sf.ui.chat.novel.download.ChatNovelDownloadActivity",
+            "com.dy.sf.ui.chat.novel.download.DelNovelDownloadActivity",
+            "com.dy.sf.ui.chat.novel.download.ReaderDownloadActivity",
+            "com.dy.sf.ui.chat.novel.download.ReaderOneKeyCacheActivity",
+            "com.beizi.ad.internal.activity.DownloadAppInfoActivity",
+            "com.beizi.ad.internal.activity.BeiZiDownloadDialogActivity",
+            "com.beizi.fusion.asnp.adn.ad.widget.activity.ASNPDownloadPromptActivity",
+            "cj.mobile.fw.component.dialogs.DownloadAppDialog",
+            "cj.mobile.blk.base.view.AdDownloadDetailDialog",
+            "com.ss.android.downloadlib.addownload.compliance.AppPrivacyPolicyActivity",
+            "com.ss.android.downloadlib.addownload.compliance.AppDetailInfoActivity",
+            "com.ss.android.downloadlib.activity.TTDelegateActivity",
+            "com.ss.android.downloadlib.activity.JumpKllkActivity",
+            "com.ss.android.socialbase.appdownloader.view.DownloadTaskDeleteActivity",
+            "com.ss.android.socialbase.appdownloader.view.JumpUnknownSourceActivity",
+            "cn.vlion.ad.inland.ad.view.dialog.VlionDownloadHoldDialogActivity",
+            "cn.vlion.ad.inland.ad.view.dialog.VlionDownloadSecondConfirmActivity",
+            "com.ja.adx.qiming.ad.activity.AdDownloadDetailActivity",
+            "com.ja.adx.qiming.ad.activity.LandscapeAdDownloadDetailActivity",
+            "com.ja.adx.qiming.ad.activity.DownloadListActivity"
+    };
+    private static final String[] MANIFEST_DOWNLOAD_RECEIVERS = {
+            "cj.mobile.blk.base.common.DownloadAPK$NotificationActionReceiver",
+            "com.ss.android.downloadlib.core.download.DownloadReceiver",
+            "com.fl.saas.adx.base.download.DownloadActionReceiver"
+    };
     private static final Pattern CHAP_PATH = Pattern.compile("^/Chaps/(\\d+)", Pattern.CASE_INSENSITIVE);
     private static final Pattern ACCESS_METHOD = Pattern.compile(
             "(?i).*(content|chapter|chap|decrypt|decode|text|novel).*");
@@ -125,6 +198,43 @@ public final class ChapterProbe {
     private static final Map<String, Integer> LOADER_EVENT_COUNTS = new LinkedHashMap<String, Integer>();
     private static final Set<String> FETCH_HOOKED_CLASSES = new HashSet<String>();
     private static final Map<String, Integer> FETCH_EVENT_COUNTS = new LinkedHashMap<String, Integer>();
+    private static final Object DL_LOCK = new Object();
+    private static final AtomicInteger PROBE9_HOOK_SEQ = new AtomicInteger(0);
+    private static final Set<String> DL_LIFECYCLE_HOOKED = new HashSet<String>();
+    private static final Set<String> DL_DUMPED_CLASSES = new HashSet<String>();
+    private static final Set<String> DL_HOOKED_CLASSES = new HashSet<String>();
+    private static final Map<String, Integer> DL_CALL_COUNTS = new LinkedHashMap<String, Integer>();
+    private static final Set<String> DL_NET_API_LOGGED = new HashSet<String>();
+    private static final Set<Integer> DL_SEEN_DAO_INSTANCES = new HashSet<Integer>();
+    private static final String[] DL_STRUCT_TARGETS = {
+            "ba0.g0",
+            "ba0.c0",
+            "ja0.g",
+            "ja0.a",
+            "ja0.o",
+            "ga0.b"
+    };
+    private static int dlRetrofitEvents;
+    private static final ThreadLocal<Integer> CTX_HOOK_DEPTH = new ThreadLocal<Integer>();
+    private static final Object DL_NET_LOCK = new Object();
+    private static final Set<String> DL_NET_AUTO_ORDERS = new TreeSet<String>();
+    private static final Set<Integer> DL_NET_CODES = new TreeSet<Integer>();
+    private static int dlMethodLinesDumped;
+    private static int dlHooksInstalled;
+    private static int dlNetCallEvents;
+    private static long dlNetWindowCount;
+    private static long dlNetTotalCount;
+    private static long dlNetMinBytes = Long.MAX_VALUE;
+    private static long dlNetMaxBytes = -1L;
+    private static long dlNetSumBytes;
+    private static long dlNetLastHitMs;
+    private static boolean dlNetWasActive;
+    private static volatile long downloadWindowUntilMs;
+    private static volatile long observedDetailNovelId;
+    private static volatile Object chapterContentDaoInstance;
+    private static volatile Method chapterContentDaoCountMethod;
+    private static volatile Method chapterContentDaoCountNovelMethod;
+    private static ScheduledExecutorService dlNetScheduler;
     private static volatile XposedModule probeModule;
     private static volatile Class<?> chapterContentType;
     private static volatile String layoutViewModelClassName;
@@ -164,6 +274,7 @@ public final class ChapterProbe {
         String measures = "failed";
         String decode = "failed";
         String exportLoader = "failed";
+        String download = "failed";
         probeApplication = application;
         probeModule = module;
         hostClassLoader = application.getClassLoader();
@@ -217,11 +328,16 @@ public final class ChapterProbe {
         } catch (Throwable error) {
             safeError("chapter content producer hook failed", error);
         }
+        try {
+            download = installDownloadProbe(module, application);
+        } catch (Throwable error) {
+            safeError("download probe failed", error);
+        }
         Log.i(TAG, "[CHAP-PROBE] hooks installed network=" + network
                 + " reader=" + reader + " fonts=" + fonts + " draw=" + draw
                 + " runtimeCanvas=" + runtimeCanvas + " textLayout=" + textLayout
                 + " paints=" + paints + " measures=" + measures + " decode=" + decode
-                + " exportLoader=" + exportLoader);
+                + " exportLoader=" + exportLoader + " download=" + download);
     }
 
     private static String installNetwork(XposedModule module, ClassLoader loader) throws Exception {
@@ -258,6 +374,7 @@ public final class ChapterProbe {
             return;
         }
         URI uri = URI.create(String.valueOf(url));
+        observeDownloadResponse(response, uri);
         if (isReaderWindowActive()) {
             inspectTracedResponse(response, uri);
         }
@@ -277,6 +394,9 @@ public final class ChapterProbe {
         boolean isChapter = chapterMatcher != null && chapterMatcher.find();
         boolean isShelf = !isChapter && shelfMatcher != null && shelfMatcher.find();
         if (!isChapter && !isShelf) {
+            return;
+        }
+        if (isChapter && !isReaderWindowActive()) {
             return;
         }
         Object peeked = response.getClass().getMethod("peekBody", long.class)
@@ -392,6 +512,33 @@ public final class ChapterProbe {
             return "autoOrder=unknown queryKeys=[]";
         }
         return "autoOrder=" + autoOrder + " queryKeys=" + keys.append(']');
+    }
+
+    public static String safeExpandParam(URI uri) {
+        if (uri == null) {
+            return "expand=absent";
+        }
+        String query = uri.getQuery();
+        if (query == null || query.isEmpty()) {
+            return "expand=absent";
+        }
+        for (String part : query.split("&")) {
+            String[] pair = part.split("=", 2);
+            if ("expand".equals(pair[0])) {
+                String raw = pair.length == 2 ? pair[1] : "";
+                StringBuilder safe = new StringBuilder();
+                for (int i = 0; i < raw.length(); i++) {
+                    char ch = raw.charAt(i);
+                    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+                            || (ch >= '0' && ch <= '9') || ch == ',' || ch == '.'
+                            || ch == '_' || ch == '-') {
+                        safe.append(ch);
+                    }
+                }
+                return "expand=" + (safe.length() == 0 ? "<empty>" : safe.toString());
+            }
+        }
+        return "expand=absent";
     }
 
     private static String safeRequestTarget(URI uri) {
@@ -826,6 +973,7 @@ public final class ChapterProbe {
             hookDaoWrites(module, base, hooked);
         }
         hookDaoWrites(module, dao, hooked);
+        hookDownloadDaoOps(module, base, dao, hooked);
     }
 
     private static Class<?> findLoadDeclarer(Class<?> concrete) {
@@ -883,6 +1031,8 @@ public final class ChapterProbe {
                                     + " stack=" + producerStackSummary(
                                     new Throwable().getStackTrace(), 6));
                         }
+                        observeDaoOp(self, method.getName(), false, true,
+                                method.getParameterTypes(), null, result);
                     } catch (Throwable error) {
                         safeError("DAO write observation failed", error);
                     }
@@ -919,6 +1069,7 @@ public final class ChapterProbe {
         discoverLayoutViewModel(frames);
         if ("method".equals(operation)) {
             discoverFetchLoader(frames);
+            discoverDownloadFromStack(frames, "cc-setter");
         }
         synchronized (EXPORT_LOADER_LOCK) {
             if (ccEvents >= MAX_CC_EVENTS) {
@@ -1481,6 +1632,7 @@ public final class ChapterProbe {
             Object result = chain.proceed();
             try {
                 observeReader(chain.getThisObject());
+                observeLifecycleEvent("Activity", "onCreate", chain.getThisObject(), null);
             } catch (Throwable error) {
                 safeError("reader create observation failed", error);
             }
@@ -1491,6 +1643,7 @@ public final class ChapterProbe {
             Object result = chain.proceed();
             try {
                 observeReader(chain.getThisObject());
+                observeLifecycleEvent("Activity", "onResume", chain.getThisObject(), null);
             } catch (Throwable error) {
                 safeError("reader observation scheduling failed", error);
             }
@@ -3444,5 +3597,1238 @@ public final class ChapterProbe {
             this.className = className;
             this.length = length;
         }
+    }
+
+    // ==================== Probe 9: Official Download & Delete Discovery ====================
+
+    private static String installDownloadProbe(XposedModule module, Application application) {
+        ClassLoader loader = application.getClassLoader();
+        int compHooks = hookManifestDownloadComponents(module, loader);
+        int ctxHooks = hookContextDownloadCalls(module, loader);
+        int netCallHooks = hookDownloadOkHttpCalls(module, loader);
+        hookRetrofitCallCreation(module, loader);
+        startDownloadNetAggregator();
+        Thread dexScan = new Thread(() -> {
+            dumpTargetDownloadStructures(loader);
+            discoverDexDownloadClasses(module, loader);
+        }, "BLBHook-Probe9-DownloadScan");
+        dexScan.setDaemon(true);
+        dexScan.start();
+        return "comp=" + compHooks + " ctx=" + ctxHooks + " netCall=" + netCallHooks;
+    }
+
+    public static boolean containsDownloadKeyword(String name) {
+        return name != null && name.toLowerCase(Locale.ROOT).contains("download");
+    }
+
+    private static boolean isDownloadOrHostService(String name) {
+        if (name == null || name.isEmpty()) {
+            return false;
+        }
+        return containsDownloadKeyword(name)
+                || name.startsWith("com.sf.")
+                || name.startsWith("com.dy.sf.");
+    }
+
+    private static int hookManifestDownloadComponents(XposedModule module, ClassLoader loader) {
+        int hooks = 0;
+        hooks += hookServiceBaseLifecycle(module);
+        hooks += hookActivityDownloadLifecycle(module);
+        for (String name : MANIFEST_DOWNLOAD_SERVICES) {
+            hooks += hookComponentClassLifecycle(module, loader, "Service", name);
+        }
+        for (String name : MANIFEST_DOWNLOAD_ACTIVITIES) {
+            hooks += hookComponentClassLifecycle(module, loader, "Activity", name);
+        }
+        for (String name : MANIFEST_DOWNLOAD_RECEIVERS) {
+            hooks += hookComponentClassLifecycle(module, loader, "Receiver", name);
+        }
+        return hooks;
+    }
+
+    private static int hookServiceBaseLifecycle(XposedModule module) {
+        int hooks = 0;
+        hooks += hookSingleLifecycleMethod(module, Service.class, "Service", "onCreate");
+        hooks += hookSingleLifecycleMethod(module, Service.class, "Service", "onStartCommand",
+                Intent.class, int.class, int.class);
+        hooks += hookSingleLifecycleMethod(module, Service.class, "Service", "onBind", Intent.class);
+        hooks += hookSingleLifecycleMethod(module, Service.class, "Service", "onDestroy");
+        return hooks;
+    }
+
+    private static int hookActivityDownloadLifecycle(XposedModule module) {
+        int hooks = 0;
+        try {
+            Method onDestroy = Activity.class.getDeclaredMethod("onDestroy");
+            hooks += hookLifecycleMethodObj(module, onDestroy, "Activity");
+        } catch (Throwable error) {
+            safeError("probe9 Activity.onDestroy hook failed", error);
+        }
+        return hooks;
+    }
+
+    private static int hookComponentClassLifecycle(XposedModule module, ClassLoader loader,
+            String kind, String className) {
+        if (module == null || loader == null || className == null) {
+            return 0;
+        }
+        try {
+            Class<?> type = Class.forName(className, false, loader);
+            int hooks = 0;
+            Class<?> cursor = type;
+            while (cursor != null && cursor != Object.class
+                    && cursor != Service.class && cursor != Activity.class
+                    && cursor != BroadcastReceiver.class) {
+                if ("Service".equals(kind)) {
+                    hooks += hookDeclaredIfPresent(module, cursor, kind, "onCreate");
+                    hooks += hookDeclaredIfPresent(module, cursor, kind, "onStartCommand",
+                            Intent.class, int.class, int.class);
+                    hooks += hookDeclaredIfPresent(module, cursor, kind, "onBind", Intent.class);
+                    hooks += hookDeclaredIfPresent(module, cursor, kind, "onDestroy");
+                } else if ("Activity".equals(kind)) {
+                    hooks += hookDeclaredIfPresent(module, cursor, kind, "onCreate", Bundle.class);
+                    hooks += hookDeclaredIfPresent(module, cursor, kind, "onResume");
+                } else if ("Receiver".equals(kind)) {
+                    hooks += hookDeclaredIfPresent(module, cursor, kind, "onReceive",
+                            Context.class, Intent.class);
+                }
+                cursor = cursor.getSuperclass();
+            }
+            return hooks;
+        } catch (ClassNotFoundException ignored) {
+            return 0;
+        } catch (Throwable error) {
+            safeError("component lifecycle hook failed " + className, error);
+            return 0;
+        }
+    }
+
+    private static int hookDeclaredIfPresent(XposedModule module, Class<?> type, String kind,
+            String methodName, Class<?>... params) {
+        try {
+            Method method = type.getDeclaredMethod(methodName, params);
+            return hookLifecycleMethodObj(module, method, kind);
+        } catch (NoSuchMethodException ignored) {
+            return 0;
+        }
+    }
+
+    private static int hookSingleLifecycleMethod(XposedModule module, Class<?> type, String kind,
+            String methodName, Class<?>... params) {
+        try {
+            return hookLifecycleMethodObj(module, type.getDeclaredMethod(methodName, params), kind);
+        } catch (Throwable error) {
+            safeError("base lifecycle hook failed " + type.getName() + "." + methodName, error);
+            return 0;
+        }
+    }
+
+    private static int hookLifecycleMethodObj(XposedModule module, Method method, final String kind) {
+        if (Modifier.isAbstract(method.getModifiers()) || Modifier.isNative(method.getModifiers())) {
+            return 0;
+        }
+        String sig = methodSignature(method);
+        synchronized (DL_LOCK) {
+            if (!DL_LIFECYCLE_HOOKED.add(sig)) {
+                return 0;
+            }
+        }
+        final String methodName = method.getName();
+        final Class<?>[] params = method.getParameterTypes();
+        try {
+            module.hook(method).setId("blbhook-probe9-lc-" + PROBE9_HOOK_SEQ.incrementAndGet())
+                    .intercept(chain -> {
+                Object self = chain.getThisObject();
+                Object[] args = new Object[params.length];
+                for (int i = 0; i < args.length; i++) {
+                    args[i] = chain.getArg(i);
+                }
+                Object result = chain.proceed();
+                try {
+                    observeLifecycleEvent(kind, methodName, self, args);
+                } catch (Throwable error) {
+                    safeError("lifecycle observation failed " + methodName, error);
+                }
+                return result;
+            });
+            return 1;
+        } catch (Throwable error) {
+            safeError("hookLifecycle failed " + sig, error);
+            return 0;
+        }
+    }
+
+    private static void observeLifecycleEvent(String kind, String methodName, Object self,
+            Object[] args) {
+        String className = self == null ? "null" : self.getClass().getName();
+        Intent intent = null;
+        if (self instanceof Activity) {
+            intent = ((Activity) self).getIntent();
+        }
+        if (args != null) {
+            for (Object arg : args) {
+                if (arg instanceof Intent) {
+                    intent = (Intent) arg;
+                    break;
+                }
+            }
+        }
+        boolean matchesDownload = containsDownloadKeyword(className)
+                || className.contains("OneKeyCache")
+                || className.equals("com.sf.ui.my.novel.manage.SynchronizationService");
+        boolean isDetail = className.endsWith(".NovelDetailListActivity");
+        if (isDetail && "onResume".equals(methodName)) {
+            captureNovelIdFromIntent(intent);
+            logDaoCount("detail-onResume", currentTargetNovelId());
+            return;
+        }
+        if (!matchesDownload && !("Service".equals(kind) && isDownloadOrHostService(className))) {
+            return;
+        }
+        if (className.startsWith("com.sf.") || className.startsWith("com.dy.sf.")
+                || containsDownloadKeyword(className)) {
+            downloadWindowUntilMs = System.currentTimeMillis() + DOWNLOAD_WINDOW_MS;
+            captureNovelIdFromIntent(intent);
+            Log.i(TAG, "[DL-COMP] kind=" + kind + " class=" + className
+                    + " method=" + methodName + " " + describeIntent(intent));
+            if (self instanceof Activity && ("onResume".equals(methodName)
+                    || "onDestroy".equals(methodName))) {
+                logDaoCount(simpleClassName(className) + "-" + methodName, currentTargetNovelId());
+            }
+            if (containsDownloadKeyword(className)) {
+                discoverDownloadClass(className, "lifecycle");
+            }
+        }
+    }
+
+    private static int hookContextDownloadCalls(XposedModule module, ClassLoader loader) {
+        int hooks = 0;
+        Class<?>[] contextTypes = null;
+        try {
+            contextTypes = new Class<?>[] {
+                    Class.forName("android.app.ContextImpl", false, loader),
+                    ContextWrapper.class,
+                    Activity.class
+            };
+        } catch (Throwable error) {
+            contextTypes = new Class<?>[] {ContextWrapper.class, Activity.class};
+        }
+        String[] methodNames = {
+                "startService", "startForegroundService", "bindService",
+                "stopService", "startActivity", "startActivityForResult"
+        };
+        Set<String> hooked = new HashSet<String>();
+        for (Class<?> ctxType : contextTypes) {
+            for (Method method : ctxType.getDeclaredMethods()) {
+                if (Modifier.isAbstract(method.getModifiers())
+                        || Modifier.isNative(method.getModifiers())) {
+                    continue;
+                }
+                String name = method.getName();
+                boolean wantedName = false;
+                for (String candidate : methodNames) {
+                    if (candidate.equals(name)) {
+                        wantedName = true;
+                        break;
+                    }
+                }
+                if (!wantedName) {
+                    continue;
+                }
+                Class<?>[] params = method.getParameterTypes();
+                if (params.length == 0 || params[0] != Intent.class) {
+                    continue;
+                }
+                String sig = methodSignature(method);
+                if (!hooked.add(sig)) {
+                    continue;
+                }
+                try {
+                    module.hook(method).setId("blbhook-probe9-ctx-"
+                            + PROBE9_HOOK_SEQ.incrementAndGet()).intercept(chain -> {
+                        Integer prev = CTX_HOOK_DEPTH.get();
+                        int depth = prev == null ? 0 : prev.intValue();
+                        CTX_HOOK_DEPTH.set(depth + 1);
+                        try {
+                            if (depth == 0) {
+                                Object intentObj = chain.getArg(0);
+                                if (intentObj instanceof Intent) {
+                                    observeContextIntentCall(name, (Intent) intentObj);
+                                }
+                            }
+                            return chain.proceed();
+                        } finally {
+                            if (depth == 0) {
+                                CTX_HOOK_DEPTH.remove();
+                            } else {
+                                CTX_HOOK_DEPTH.set(depth);
+                            }
+                        }
+                    });
+                    hooks++;
+                } catch (Throwable error) {
+                    safeError("context hook failed " + sig, error);
+                }
+            }
+        }
+        return hooks;
+    }
+
+    private static void observeContextIntentCall(String op, Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        ComponentName component = intent.getComponent();
+        String compName = component == null ? "" : component.getClassName();
+        String action = intent.getAction() == null ? "" : intent.getAction();
+        boolean isServiceOp = op.contains("Service");
+        boolean matchesDownload = containsDownloadKeyword(compName) || containsDownloadKeyword(action);
+        boolean isHostService = isServiceOp && (compName.startsWith("com.sf.")
+                || compName.startsWith("com.dy.sf.") || action.contains("sfacg"));
+        if (!matchesDownload && !isHostService) {
+            return;
+        }
+        downloadWindowUntilMs = System.currentTimeMillis() + DOWNLOAD_WINDOW_MS;
+        captureNovelIdFromIntent(intent);
+        StackTraceElement[] frames = new Throwable().getStackTrace();
+        Log.i(TAG, "[DL-CTX] op=" + op + " " + describeIntent(intent)
+                + " stack=" + producerStackSummary(frames, 5));
+        if (containsDownloadKeyword(compName)) {
+            discoverDownloadClass(compName, "ctx-" + op);
+        }
+        discoverDownloadFromStack(frames, "ctx-" + op);
+    }
+
+    private static int hookDownloadOkHttpCalls(XposedModule module, ClassLoader loader) {
+        try {
+            Class<?> clientType = Class.forName("okhttp3.OkHttpClient", false, loader);
+            Class<?> requestType = Class.forName("okhttp3.Request", false, loader);
+            Method requestUrl = requestType.getMethod("url");
+            Method requestMethod = requestType.getMethod("method");
+            Method newCall = clientType.getDeclaredMethod("newCall", requestType);
+            module.hook(newCall).setId("blbhook-probe9-okhttp-newcall").intercept(chain -> {
+                try {
+                    Object req = chain.getArg(0);
+                    if (req != null) {
+                        Object urlObj = requestUrl.invoke(req);
+                        String urlStr = urlObj == null ? "" : String.valueOf(urlObj);
+                        URI uri = URI.create(urlStr);
+                        if (API_HOST.equals(uri.getHost())) {
+                            String path = uri.getPath();
+                            boolean isChap = path != null && CHAP_PATH.matcher(path).find();
+                            if (isChap || isDownloadWindowActive()) {
+                                String httpMethod = String.valueOf(requestMethod.invoke(req));
+                                StackTraceElement[] frames = new Throwable().getStackTrace();
+                                boolean shouldLog = !isChap;
+                                if (isChap) {
+                                    synchronized (DL_NET_LOCK) {
+                                        if (dlNetCallEvents < MAX_DL_NET_CALL_EVENTS) {
+                                            dlNetCallEvents++;
+                                            shouldLog = true;
+                                        }
+                                    }
+                                }
+                                if (shouldLog) {
+                                    String expandInfo = isChap ? " " + safeExpandParam(uri) : "";
+                                    Log.i(TAG, "[DL-NET-CALL] method=" + httpMethod
+                                            + " path=" + safeRequestTarget(uri)
+                                            + " " + autoOrderTrace(urlStr)
+                                            + expandInfo
+                                            + " stack=" + producerStackSummary(frames, 12));
+                                }
+                                if (isChap || isDownloadWindowActive()) {
+                                    discoverDownloadFromStack(frames, "okhttp-newCall");
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable error) {
+                    safeError("probe9 okhttp newCall observation failed", error);
+                }
+                return chain.proceed();
+            });
+            return 1;
+        } catch (Throwable error) {
+            safeError("probe9 okhttp newCall hook failed", error);
+            return 0;
+        }
+    }
+
+    private static void hookRetrofitCallCreation(XposedModule module, ClassLoader loader) {
+        try {
+            Class<?> okHttpCallType = Class.forName("wf0.j", false, loader);
+            for (Constructor<?> ctor : okHttpCallType.getDeclaredConstructors()) {
+                module.hook(ctor).setId("blbhook-probe9-retrofit-ctor-"
+                        + PROBE9_HOOK_SEQ.incrementAndGet()).intercept(chain -> {
+                    Object arg0 = ctor.getParameterTypes().length > 0 ? chain.getArg(0) : null;
+                    Object res = chain.proceed();
+                    try {
+                        boolean interesting = isDownloadWindowActive();
+                        Object self = chain.getThisObject();
+                        String meta = describeRetrofitCall(self, arg0);
+                        if (interesting || meta.contains("/Chaps") || meta.contains("Chap")
+                                || meta.contains("chap") || meta.contains("pocket")) {
+                            boolean logIt;
+                            synchronized (DL_NET_LOCK) {
+                                logIt = dlRetrofitEvents < 24;
+                                if (logIt) {
+                                    dlRetrofitEvents++;
+                                }
+                            }
+                            if (logIt) {
+                                Log.i(TAG, "[DL-RETROFIT] " + meta + " stack="
+                                        + producerStackSummary(new Throwable().getStackTrace(), 14));
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return res;
+                });
+            }
+        } catch (Throwable error) {
+            safeError("probe9 retrofit call ctor hook failed", error);
+        }
+    }
+
+    private static String describeRetrofitCall(Object call, Object arg0) {
+        StringBuilder sb = new StringBuilder();
+        Object rf = arg0;
+        try {
+            if (rf != null) {
+                sb.append("rf=").append(rf.getClass().getName());
+                for (Field f : rf.getClass().getDeclaredFields()) {
+                    f.setAccessible(true);
+                    Object v = f.get(rf);
+                    if (v instanceof Method) {
+                        Method m = (Method) v;
+                        sb.append(" iface=").append(m.getDeclaringClass().getName())
+                                .append('.').append(m.getName())
+                                .append(formatParamList(m.getParameterTypes()));
+                    } else if (v instanceof String && f.getType() == String.class) {
+                        sb.append(' ').append(f.getName()).append('=').append(safeDbPath((String) v));
+                    }
+                }
+            }
+        } catch (Throwable error) {
+            sb.append(" err=").append(error.getClass().getSimpleName());
+        }
+        return sb.toString();
+    }
+
+    private static void observeDownloadResponse(Object response, URI uri) {
+        if (uri == null || !API_HOST.equals(uri.getHost())) {
+            return;
+        }
+        String path = uri.getPath();
+        boolean isChap = path != null && CHAP_PATH.matcher(path).find();
+        if (!isChap) {
+            if (isDownloadWindowActive()) {
+                String safeTarget = safeRequestTarget(uri);
+                boolean firstSeen;
+                synchronized (DL_NET_API_LOGGED) {
+                    firstSeen = DL_NET_API_LOGGED.add(safeTarget);
+                }
+                if (firstSeen) {
+                    try {
+                        int code = ((Number) response.getClass().getMethod("code").invoke(response))
+                                .intValue();
+                        long bytes = responseByteLength(response);
+                        Log.i(TAG, "[DL-NET-API] path=" + safeTarget
+                                + " http=" + code + " bytes=" + bytes);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            return;
+        }
+        try {
+            int code = ((Number) response.getClass().getMethod("code").invoke(response)).intValue();
+            long bytes = responseByteLength(response);
+            String trace = autoOrderTrace(uri.toString());
+            String autoVal = "absent";
+            int eq = trace.indexOf("autoOrder=");
+            if (eq >= 0) {
+                int sp = trace.indexOf(' ', eq);
+                autoVal = sp > eq ? trace.substring(eq + 10, sp) : trace.substring(eq + 10);
+            }
+            synchronized (DL_NET_LOCK) {
+                dlNetWindowCount++;
+                dlNetTotalCount++;
+                DL_NET_AUTO_ORDERS.add(autoVal);
+                DL_NET_CODES.add(code);
+                if (bytes >= 0) {
+                    if (bytes < dlNetMinBytes) {
+                        dlNetMinBytes = bytes;
+                    }
+                    if (bytes > dlNetMaxBytes) {
+                        dlNetMaxBytes = bytes;
+                    }
+                    dlNetSumBytes += bytes;
+                }
+                dlNetLastHitMs = System.currentTimeMillis();
+                dlNetWasActive = true;
+            }
+            if (!isReaderWindowActive()) {
+                downloadWindowUntilMs = System.currentTimeMillis() + DOWNLOAD_WINDOW_MS;
+            }
+        } catch (Throwable error) {
+            safeError("probe9 download response observe failed", error);
+        }
+    }
+
+    private static void startDownloadNetAggregator() {
+        synchronized (DL_NET_LOCK) {
+            if (dlNetScheduler != null) {
+                return;
+            }
+            dlNetScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "BLBHook-Probe9-Net");
+                t.setDaemon(true);
+                return t;
+            });
+            dlNetScheduler.scheduleAtFixedRate(() -> {
+                try {
+                    flushDownloadNetWindow();
+                } catch (Throwable ignored) {
+                }
+            }, 5L, 5L, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void flushDownloadNetWindow() {
+        final long count;
+        final long total;
+        final String autoOrders;
+        final String codes;
+        final long minB;
+        final long maxB;
+        final long sumB;
+        final boolean emitIdle;
+        final long idleForMs;
+        synchronized (DL_NET_LOCK) {
+            count = dlNetWindowCount;
+            total = dlNetTotalCount;
+            autoOrders = DL_NET_AUTO_ORDERS.toString();
+            codes = DL_NET_CODES.toString();
+            minB = dlNetMinBytes == Long.MAX_VALUE ? -1L : dlNetMinBytes;
+            maxB = dlNetMaxBytes;
+            sumB = dlNetSumBytes;
+            long now = System.currentTimeMillis();
+            idleForMs = dlNetLastHitMs > 0 ? now - dlNetLastHitMs : 0L;
+            emitIdle = count == 0 && dlNetWasActive && idleForMs >= 5000L;
+            if (emitIdle) {
+                dlNetWasActive = false;
+            }
+            dlNetWindowCount = 0L;
+            DL_NET_AUTO_ORDERS.clear();
+            DL_NET_CODES.clear();
+            dlNetMinBytes = Long.MAX_VALUE;
+            dlNetMaxBytes = -1L;
+            dlNetSumBytes = 0L;
+        }
+        if (count > 0) {
+            Log.i(TAG, formatDlNetSummary(count, total, autoOrders, codes, minB, maxB, sumB)
+                    + " " + currentDaoCountInline());
+        } else if (emitIdle) {
+            Log.i(TAG, "[DL-NET] idle total=" + total + " idleMs=" + idleForMs
+                    + " " + currentDaoCountInline());
+        }
+    }
+
+    public static String formatDlNetSummary(long count, long total, String autoOrders,
+            String codes, long minBytes, long maxBytes, long sumBytes) {
+        return "[DL-NET] window5s count=" + count
+                + " total=" + total
+                + " autoOrder=" + autoOrders
+                + " codes=" + codes
+                + " minBytes=" + minBytes
+                + " maxBytes=" + maxBytes
+                + " totalBytes=" + sumBytes;
+    }
+
+    private static boolean isDownloadWindowActive() {
+        return System.currentTimeMillis() <= downloadWindowUntilMs;
+    }
+
+    private static void dumpTargetDownloadStructures(ClassLoader loader) {
+        for (String name : DL_STRUCT_TARGETS) {
+            try {
+                Class<?> type = Class.forName(name, false, loader);
+                Class<?> sup = type.getSuperclass();
+                Log.i(TAG, "[DL-STRUCT] class=" + name + " super="
+                        + (sup == null ? "none" : sup.getName()));
+                for (Constructor<?> ctor : type.getDeclaredConstructors()) {
+                    Log.i(TAG, "[DL-STRUCT] ctor " + formatParamList(ctor.getParameterTypes()));
+                }
+                for (Field field : type.getDeclaredFields()) {
+                    Log.i(TAG, "[DL-STRUCT] field " + field.getType().getName() + " " + field.getName());
+                }
+                for (Method method : type.getDeclaredMethods()) {
+                    Log.i(TAG, "[DL-STRUCT] method " + Modifier.toString(method.getModifiers())
+                            + " " + methodSignature(method));
+                }
+                if (name.endsWith("ViewModel") || name.endsWith("DownloadFragment")
+                        || name.endsWith("OneKeyCacheFragment")
+                        || "n00.a".equals(name) || "w60.a".equals(name)
+                        || "zw.se".equals(name)) {
+                    discoverDownloadClass(name, "struct-core");
+                }
+            } catch (Throwable error) {
+                Log.i(TAG, "[DL-STRUCT] miss class=" + name + " err=" + error.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private static String formatParamList(Class<?>[] params) {
+        StringBuilder out = new StringBuilder("(");
+        for (int i = 0; i < params.length; i++) {
+            if (i > 0) {
+                out.append(',');
+            }
+            out.append(params[i].getName());
+        }
+        return out.append(')').toString();
+    }
+
+    private static void discoverDexDownloadClasses(XposedModule module, ClassLoader loader) {
+        try {
+            if (!(loader instanceof BaseDexClassLoader)) {
+                return;
+            }
+            Set<String> hostDownloadClasses = new TreeSet<String>();
+            Field pathListField = BaseDexClassLoader.class.getDeclaredField("pathList");
+            pathListField.setAccessible(true);
+            Object pathList = pathListField.get(loader);
+            Field elementsField = pathList.getClass().getDeclaredField("dexElements");
+            elementsField.setAccessible(true);
+            Object[] elements = (Object[]) elementsField.get(pathList);
+            for (Object element : elements) {
+                if (element == null) {
+                    continue;
+                }
+                Field dexFileField = element.getClass().getDeclaredField("dexFile");
+                dexFileField.setAccessible(true);
+                Object value = dexFileField.get(element);
+                if (!(value instanceof DexFile)) {
+                    continue;
+                }
+                Enumeration<String> entries = ((DexFile) value).entries();
+                while (entries.hasMoreElements()) {
+                    String name = entries.nextElement();
+                    if (!(name.startsWith("com.sf.") || name.startsWith("com.dy.sf."))) {
+                        continue;
+                    }
+                    String lower = name.toLowerCase(Locale.ROOT);
+                    if (lower.contains("download") || lower.contains("onekeycache")) {
+                        hostDownloadClasses.add(name);
+                    }
+                }
+            }
+            Log.i(TAG, "[DL-DEX] hostDownloadClasses=" + hostDownloadClasses.size()
+                    + " names=" + hostDownloadClasses);
+            for (String className : hostDownloadClasses) {
+                try {
+                    Class<?> type = Class.forName(className, false, loader);
+                    if (Service.class.isAssignableFrom(type)) {
+                        hookComponentClassLifecycle(module, loader, "Service", className);
+                    } else if (Activity.class.isAssignableFrom(type)) {
+                        hookComponentClassLifecycle(module, loader, "Activity", className);
+                    } else if (BroadcastReceiver.class.isAssignableFrom(type)) {
+                        hookComponentClassLifecycle(module, loader, "Receiver", className);
+                    }
+                    if (!className.contains("$R$") && !className.endsWith("$a")
+                            && isMainDownloadHelperName(className)) {
+                        discoverDownloadClass(className, "dex-scan");
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable error) {
+            safeError("dex download class discovery failed", error);
+        }
+    }
+
+    private static boolean isMainDownloadHelperName(String className) {
+        String simple = simpleClassName(className);
+        if (simple.contains("Adapter") || simple.contains("Binding")
+                || simple.contains("ViewHolder") || simple.contains("$R$")) {
+            return false;
+        }
+        if (className.startsWith("com.sf.ui.novel.reader.download.")
+                || className.startsWith("com.sf.ui.novel.download.")
+                || className.startsWith("com.sf.ui.novel.reader.onekeycache.")) {
+            return true;
+        }
+        return simple.contains("Manager") || simple.contains("Helper")
+                || simple.contains("Service") || simple.contains("ViewModel")
+                || simple.contains("Downloader") || simple.contains("Task")
+                || simple.contains("Worker") || simple.contains("Repository")
+                || simple.contains("DownloadActivity")
+                || simple.contains("DelNovelDownload")
+                || simple.contains("ReaderDownload");
+    }
+
+    private static void discoverDownloadFromStack(StackTraceElement[] frames, String source) {
+        if (frames == null) {
+            return;
+        }
+        int added = 0;
+        for (StackTraceElement frame : frames) {
+            if (!isProducerHostFrame(frame)) {
+                continue;
+            }
+            String name = frame.getClassName();
+            if ("com.utils.a".equals(name) || name.startsWith("com.sf.model.")
+                    || name.startsWith("com.dy.sf.model.") || name.equals("tw.b")
+                    || "com.sf.ui.novel.detail.NovelDetailListViewModel".equals(name)
+                    || "com.sf.ui.novel.detail.NovelDetailListFragment".equals(name)) {
+                continue;
+            }
+            discoverDownloadClass(name, source);
+            if (++added >= 3) {
+                break;
+            }
+        }
+    }
+
+    private static void discoverDownloadClass(String className, String source) {
+        if (className == null || className.isEmpty()) {
+            return;
+        }
+        XposedModule module = probeModule;
+        ClassLoader loader = hostClassLoader;
+        if (module == null || loader == null) {
+            return;
+        }
+        boolean alreadyHooked;
+        synchronized (DL_LOCK) {
+            alreadyHooked = !DL_HOOKED_CLASSES.add(className);
+        }
+        try {
+            Class<?> type = Class.forName(className, false, loader);
+            if (!"dex-scan".equals(source)) {
+                dumpDownloadClassMethods(type, source);
+            }
+            if (alreadyHooked || dlHooksInstalled >= MAX_DL_HOOKS) {
+                return;
+            }
+            Method[] methods = type.getDeclaredMethods();
+            for (Method method : methods) {
+                if (dlHooksInstalled >= MAX_DL_HOOKS) {
+                    break;
+                }
+                if (Modifier.isAbstract(method.getModifiers())
+                        || Modifier.isNative(method.getModifiers())
+                        || method.isSynthetic()) {
+                    continue;
+                }
+                if (!isDownloadMethodCandidate(type, method)) {
+                    continue;
+                }
+                String sig = methodSignature(method);
+                synchronized (DL_LOCK) {
+                    if (!DL_LIFECYCLE_HOOKED.add(sig)) {
+                        continue;
+                    }
+                    dlHooksInstalled++;
+                }
+                final Class<?>[] params = method.getParameterTypes();
+                try {
+                    module.hook(method).setId("blbhook-probe9-dl-"
+                            + PROBE9_HOOK_SEQ.incrementAndGet()).intercept(chain -> {
+                        Object self = chain.getThisObject();
+                        Object[] args = new Object[params.length];
+                        for (int i = 0; i < args.length; i++) {
+                            args[i] = chain.getArg(i);
+                        }
+                        Object result = chain.proceed();
+                        try {
+                            dumpDownloadClassMethods(type, "runtime-call");
+                            if (allowDlCallEvent(sig)) {
+                                Log.i(TAG, "[DL-CALL] " + className + '.' + method.getName()
+                                        + " args=" + probeDownloadArguments(params, args)
+                                        + " ret=" + safeArgSummary(result)
+                                        + " stack=" + producerStackSummary(
+                                        new Throwable().getStackTrace(), 6));
+                            }
+                        } catch (Throwable error) {
+                            safeError("dl method observation failed " + method.getName(), error);
+                        }
+                        return result;
+                    });
+                } catch (Throwable error) {
+                    safeError("dl method hook failed " + sig, error);
+                }
+            }
+        } catch (Throwable error) {
+            safeError("discoverDownloadClass failed " + className, error);
+        }
+    }
+
+    private static void dumpDownloadClassMethods(Class<?> type, String source) {
+        String name = type.getName();
+        synchronized (DL_LOCK) {
+            if (!DL_DUMPED_CLASSES.add(name) || dlMethodLinesDumped >= MAX_DL_METHOD_LINES) {
+                return;
+            }
+        }
+        Method[] methods = type.getDeclaredMethods();
+        int loggedHere = 0;
+        for (Method method : methods) {
+            synchronized (DL_LOCK) {
+                if (dlMethodLinesDumped >= MAX_DL_METHOD_LINES) {
+                    break;
+                }
+                dlMethodLinesDumped++;
+            }
+            Log.i(TAG, "[DL-METHOD] source=" + source + " " + methodSignature(method));
+            loggedHere++;
+        }
+        Log.i(TAG, "[DL-METHOD] class=" + name + " source=" + source
+                + " declared=" + methods.length + " logged=" + loggedHere
+                + " totalDumped=" + dlMethodLinesDumped + "/" + MAX_DL_METHOD_LINES);
+    }
+
+    private static boolean isDownloadMethodCandidate(Class<?> owner, Method method) {
+        String name = method.getName();
+        if ("toString".equals(name) || "hashCode".equals(name) || "equals".equals(name)) {
+            return false;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.contains("download") || lower.contains("cache") || lower.contains("delete")
+                || lower.contains("remove") || lower.contains("cancel") || lower.contains("start")
+                || lower.contains("stop") || lower.contains("pause") || lower.contains("resume")
+                || lower.contains("fetch") || lower.contains("submit") || lower.contains("enqueue")
+                || lower.contains("del") || lower.contains("down")) {
+            return true;
+        }
+        for (Class<?> param : method.getParameterTypes()) {
+            if (param == long.class || param == Long.class
+                    || List.class.isAssignableFrom(param)
+                    || Collection.class.isAssignableFrom(param)) {
+                return true;
+            }
+        }
+        if ("com.sf.ui.novel.reader.download.DownloadViewModel".equals(owner.getName())
+                || "com.sf.ui.novel.reader.onekeycache.OneKeyCacheViewModel".equals(owner.getName())
+                || "n00.a".equals(owner.getName())
+                || "w60.a".equals(owner.getName())) {
+            return true;
+        }
+        return !Activity.class.isAssignableFrom(owner)
+                && (method.getParameterTypes().length > 0 || isRxType(method.getReturnType()));
+    }
+
+    private static boolean allowDlCallEvent(String sig) {
+        synchronized (DL_LOCK) {
+            Integer count = DL_CALL_COUNTS.get(sig);
+            if (count != null && count >= MAX_DL_EVENTS_PER_METHOD) {
+                return false;
+            }
+            DL_CALL_COUNTS.put(sig, count == null ? 1 : count + 1);
+            return true;
+        }
+    }
+
+    private static void hookDownloadDaoOps(XposedModule module, Class<?> base, Class<?> dao,
+            Set<String> hooked) {
+        try {
+            chapterContentDaoCountMethod = base == null ? null : base.getDeclaredMethod("count");
+            if (chapterContentDaoCountMethod != null) {
+                chapterContentDaoCountMethod.setAccessible(true);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            chapterContentDaoCountNovelMethod = dao.getDeclaredMethod("countChapterContent", long.class);
+            chapterContentDaoCountNovelMethod.setAccessible(true);
+        } catch (Throwable ignored) {
+        }
+        for (Constructor<?> ctor : dao.getDeclaredConstructors()) {
+            try {
+                module.hook(ctor).setId("blbhook-probe9-dao-ctor-"
+                        + PROBE9_HOOK_SEQ.incrementAndGet()).intercept(chain -> {
+                    Object res = chain.proceed();
+                    try {
+                        Object self = chain.getThisObject();
+                        if (self != null) {
+                            chapterContentDaoInstance = self;
+                            observeDaoInstanceIdentity(self);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return res;
+                });
+            } catch (Throwable ignored) {
+            }
+        }
+
+        Class<?>[] targets = base != null ? new Class<?>[] {base, dao} : new Class<?>[] {dao};
+        for (Class<?> type : targets) {
+            for (Method method : type.getDeclaredMethods()) {
+                String name = method.getName();
+                String lower = name.toLowerCase(Locale.ROOT);
+                boolean isDelete = lower.contains("delete");
+                boolean isCapture = "load".equals(name) || "count".equals(name)
+                        || "countChapterContent".equals(name);
+                boolean isMutate = lower.contains("insert") || lower.contains("replace")
+                        || lower.contains("update");
+                if (!isDelete && !isCapture && !isMutate) {
+                    continue;
+                }
+                String sig = methodSignature(method);
+                if (!hooked.add(sig)) {
+                    continue;
+                }
+                final Class<?>[] params = method.getParameterTypes();
+                try {
+                    module.hook(method).setId("blbhook-probe9-dao-"
+                            + PROBE9_HOOK_SEQ.incrementAndGet()).intercept(chain -> {
+                        Object self = chain.getThisObject();
+                        if (self != null && "com.sf.model.ChapterContentDao".equals(
+                                self.getClass().getName())) {
+                            chapterContentDaoInstance = self;
+                            observeDaoInstanceIdentity(self);
+                        }
+                        Object[] args = new Object[params.length];
+                        for (int i = 0; i < args.length; i++) {
+                            args[i] = chain.getArg(i);
+                        }
+                        Object result = chain.proceed();
+                        try {
+                            observeDaoOp(self, name, isDelete, isMutate, params, args, result);
+                        } catch (Throwable error) {
+                            safeError("probe9 dao observation failed " + name, error);
+                        }
+                        return result;
+                    });
+                } catch (Throwable error) {
+                    safeError("probe9 dao hook failed " + sig, error);
+                }
+            }
+        }
+    }
+
+    private static void observeDaoOp(Object self, String name, boolean isDelete, boolean isMutate,
+            Class<?>[] params, Object[] args, Object result) {
+        String receiver = self == null ? "static" : self.getClass().getName();
+        boolean isRelevantDao = "com.sf.model.ChapterContentDao".equals(receiver)
+                || "com.sf.model.ChapterDao".equals(receiver)
+                || "com.sf.model.NovelDao".equals(receiver);
+        if (!isRelevantDao && !isDelete) {
+            return;
+        }
+        StackTraceElement[] frames = new Throwable().getStackTrace();
+        if (isDelete) {
+            Log.i(TAG, "[DL-DAO-OP] op=delete receiver=" + receiver
+                    + " method=" + name
+                    + " args=" + probeDownloadArguments(params, args)
+                    + " ret=" + safeArgSummary(result)
+                    + " stack=" + producerStackSummary(frames, 8));
+            discoverDownloadFromStack(frames, "dao-delete");
+            if ("com.sf.model.ChapterContentDao".equals(receiver)) {
+                logDaoCount("after-" + name, currentTargetNovelId());
+            }
+            return;
+        }
+        if (isMutate && isRelevantDao) {
+            String key = receiver + "." + name;
+            if (allowDlCallEvent(key)) {
+                Log.i(TAG, "[DL-DAO-OP] op=write receiver=" + receiver
+                        + " method=" + name
+                        + " args=" + probeDownloadArguments(params, args)
+                        + " stack=" + producerStackSummary(frames, 8));
+            }
+            if ("com.sf.model.ChapterContentDao".equals(receiver)
+                    || "com.sf.model.ChapterDao".equals(receiver)) {
+                discoverDownloadFromStack(frames, "dao-write");
+            }
+            return;
+        }
+        if ("countChapterContent".equals(name) && args != null && args.length == 1
+                && args[0] instanceof Number) {
+            long nid = ((Number) args[0]).longValue();
+            if (nid > 0L) {
+                observedDetailNovelId = nid;
+            }
+            Log.i(TAG, "[DL-DAO-COUNT] hook=countChapterContent novelId="
+                    + maskNumeric((Number) args[0]) + " result=" + result);
+        }
+    }
+
+    private static long currentTargetNovelId() {
+        long fromDetail = observedDetailNovelId;
+        if (fromDetail > 0L) {
+            return fromDetail;
+        }
+        return HostHooks.lastNovelId();
+    }
+
+    private static void captureNovelIdFromIntent(Intent intent) {
+        if (intent == null || intent.getExtras() == null) {
+            return;
+        }
+        Bundle extras = intent.getExtras();
+        String[] keys = {"novelId", "novelID", "novel_id", "bookId", "bookID", "id"};
+        for (String key : keys) {
+            if (!extras.containsKey(key)) {
+                continue;
+            }
+            Object val = extras.get(key);
+            long parsed = -1L;
+            if (val instanceof Number) {
+                parsed = ((Number) val).longValue();
+            } else if (val instanceof String) {
+                try {
+                    parsed = Long.parseLong((String) val);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            if (parsed > 0L) {
+                observedDetailNovelId = parsed;
+                return;
+            }
+        }
+    }
+
+    private static void logDaoCount(String when, long novelId) {
+        Log.i(TAG, "[DL-DAO-COUNT] when=" + when + " novelId="
+                + (novelId > 0L ? maskNumeric(novelId) : "none") + " " + currentDaoCountInline());
+    }
+
+    private static void observeDaoInstanceIdentity(Object dao) {
+        int idHash = System.identityHashCode(dao);
+        synchronized (DL_LOCK) {
+            if (!DL_SEEN_DAO_INSTANCES.add(idHash)) {
+                return;
+            }
+        }
+        String countStr = "err";
+        String dbDesc = "unknown";
+        try {
+            if (chapterContentDaoCountMethod != null) {
+                countStr = String.valueOf(chapterContentDaoCountMethod.invoke(dao));
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object dbObj = null;
+            Field dbField = findDeclaredOrSuperField(dao.getClass(), "database");
+            if (dbField != null) {
+                dbField.setAccessible(true);
+                dbObj = dbField.get(dao);
+            } else {
+                Method getDb = findDeclaredOrSuperMethod(dao.getClass(), "getDatabase");
+                if (getDb != null) {
+                    getDb.setAccessible(true);
+                    dbObj = getDb.invoke(dao);
+                }
+            }
+            if (dbObj != null) {
+                dbDesc = dbObj.getClass().getName();
+                Method getPath = findDeclaredOrSuperMethod(dbObj.getClass(), "getPath");
+                if (getPath != null) {
+                    getPath.setAccessible(true);
+                    Object pObj = getPath.invoke(dbObj);
+                    if (pObj instanceof String) {
+                        dbDesc = safeDbPath((String) pObj);
+                    }
+                } else {
+                    for (Field f : dbObj.getClass().getDeclaredFields()) {
+                        if (f.getType() == String.class) {
+                            f.setAccessible(true);
+                            Object v = f.get(dbObj);
+                            if (v instanceof String && !((String) v).isEmpty()) {
+                                dbDesc = f.getName() + ":" + safeDbPath((String) v);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        Log.i(TAG, "[DL-DAO-INST] inst=" + Integer.toHexString(idHash)
+                + " db=" + dbDesc + " count=" + countStr);
+        try {
+            Class<?> seClass = Class.forName("zw.se", false, dao.getClass().getClassLoader());
+            Field fField = seClass.getDeclaredField("F");
+            fField.setAccessible(true);
+            Object seObj = fField.get(null);
+            if (seObj != null) {
+                Field kField = seClass.getDeclaredField("k");
+                Field lField = seClass.getDeclaredField("l");
+                Field iField = seClass.getDeclaredField("i");
+                kField.setAccessible(true);
+                lField.setAccessible(true);
+                iField.setAccessible(true);
+                Object kDao = kField.get(seObj);
+                Object lDao = lField.get(seObj);
+                Object iDao = iField.get(seObj);
+                Log.i(TAG, "[DL-DAO-INST] seF=" + Integer.toHexString(System.identityHashCode(seObj))
+                        + " k=" + (kDao == null ? "null" : Integer.toHexString(System.identityHashCode(kDao)))
+                        + " l=" + (lDao == null ? "null" : Integer.toHexString(System.identityHashCode(lDao)))
+                        + " chapDao=" + (iDao == null ? "null" : Integer.toHexString(System.identityHashCode(iDao))));
+            }
+        } catch (Throwable error) {
+            Log.i(TAG, "[DL-DAO-INST] seF-err=" + error.getClass().getSimpleName());
+        }
+    }
+
+    private static Field findDeclaredOrSuperField(Class<?> type, String name) {
+        Class<?> cur = type;
+        while (cur != null && cur != Object.class) {
+            try {
+                return cur.getDeclaredField(name);
+            } catch (NoSuchFieldException ignored) {
+            }
+            cur = cur.getSuperclass();
+        }
+        return null;
+    }
+
+    private static Method findDeclaredOrSuperMethod(Class<?> type, String name) {
+        Class<?> cur = type;
+        while (cur != null && cur != Object.class) {
+            try {
+                return cur.getDeclaredMethod(name);
+            } catch (NoSuchMethodException ignored) {
+            }
+            cur = cur.getSuperclass();
+        }
+        return null;
+    }
+
+    private static String safeDbPath(String path) {
+        int slash = path.lastIndexOf('/');
+        String base = slash >= 0 ? path.substring(slash + 1) : path;
+        StringBuilder out = new StringBuilder();
+        int run = 0;
+        for (int i = 0; i < base.length(); i++) {
+            char ch = base.charAt(i);
+            if (ch >= '0' && ch <= '9') {
+                run++;
+                if (run <= 2) {
+                    out.append(ch);
+                } else if (run == 3) {
+                    out.append('*');
+                }
+            } else {
+                run = 0;
+                out.append(ch);
+            }
+        }
+        return out.toString();
+    }
+
+    private static String currentDaoCountInline() {
+        Object dao = chapterContentDaoInstance;
+        if (dao == null) {
+            return "dao=unready";
+        }
+        String inst = Integer.toHexString(System.identityHashCode(dao));
+        String total = "err";
+        String novel = "skip";
+        try {
+            if (chapterContentDaoCountMethod != null) {
+                total = String.valueOf(chapterContentDaoCountMethod.invoke(dao));
+            }
+        } catch (Throwable ignored) {
+        }
+        long nid = currentTargetNovelId();
+        if (nid > 0L && chapterContentDaoCountNovelMethod != null) {
+            try {
+                novel = String.valueOf(chapterContentDaoCountNovelMethod.invoke(dao, nid));
+            } catch (Throwable ignored) {
+                novel = "err";
+            }
+        }
+        return "inst=" + inst + " novelCount=" + novel + " totalCount=" + total;
+    }
+
+    private static String describeIntent(Intent intent) {
+        if (intent == null) {
+            return "intent=null";
+        }
+        ComponentName comp = intent.getComponent();
+        String compName = comp == null ? "none" : comp.getClassName();
+        String action = intent.getAction() == null ? "none" : safeFontLabel(intent.getAction());
+        Bundle extras = intent.getExtras();
+        Map<String, Object> map = new LinkedHashMap<String, Object>();
+        if (extras != null) {
+            for (String key : extras.keySet()) {
+                try {
+                    map.put(key, extras.get(key));
+                } catch (Throwable error) {
+                    map.put(key, "<unreadable>");
+                }
+            }
+        }
+        return "component=" + compName + " action=" + action + " extras=" + formatExtrasMap(map);
+    }
+
+    public static String formatExtrasMap(Map<String, ?> extras) {
+        if (extras == null || extras.isEmpty()) {
+            return "[]";
+        }
+        StringBuilder out = new StringBuilder("[");
+        boolean first = true;
+        for (Map.Entry<String, ?> entry : extras.entrySet()) {
+            if (!first) {
+                out.append(',');
+            }
+            first = false;
+            out.append(safeQueryKey(String.valueOf(entry.getKey()))).append(':');
+            out.append(safeArgSummary(entry.getValue()));
+        }
+        return out.append(']').toString();
+    }
+
+    private static String probeDownloadArguments(Class<?>[] types, Object[] args) {
+        StringBuilder out = new StringBuilder("[");
+        for (int i = 0; i < types.length; i++) {
+            if (i > 0) {
+                out.append(',');
+            }
+            out.append(i).append('=');
+            Object val = args != null && i < args.length ? args[i] : null;
+            if (val == null) {
+                out.append("null(").append(types[i].getSimpleName()).append(')');
+            } else {
+                out.append(safeArgSummary(val));
+            }
+        }
+        return out.append(']').toString();
+    }
+
+    private static String safeArgSummary(Object val) {
+        if (val == null) {
+            return "null";
+        }
+        if (val instanceof Number) {
+            return val.getClass().getSimpleName() + '(' + maskNumeric((Number) val) + ')';
+        }
+        if (val instanceof Boolean) {
+            return "Boolean(" + val + ')';
+        }
+        if (val instanceof CharSequence) {
+            return val.getClass().getSimpleName() + "(len=" + ((CharSequence) val).length() + ')';
+        }
+        if (val instanceof Collection<?>) {
+            return val.getClass().getSimpleName() + "(size=" + ((Collection<?>) val).size() + ')';
+        }
+        if (val instanceof Map<?, ?>) {
+            return val.getClass().getSimpleName() + "(size=" + ((Map<?, ?>) val).size() + ')';
+        }
+        if (val instanceof long[]) {
+            return "long[](len=" + ((long[]) val).length + ')';
+        }
+        if (val instanceof int[]) {
+            return "int[](len=" + ((int[]) val).length + ')';
+        }
+        if (val instanceof Object[]) {
+            return val.getClass().getSimpleName() + "(len=" + ((Object[]) val).length + ')';
+        }
+        return val.getClass().getName();
     }
 }
