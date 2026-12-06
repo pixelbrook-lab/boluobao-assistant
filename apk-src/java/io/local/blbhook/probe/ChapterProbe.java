@@ -79,7 +79,8 @@ public final class ChapterProbe {
             "com.sf.orm", "com.sf.util.security", "com.sf.security"
     };
     private static final String[] DECODE_SIMPLE_MARKERS = {
-            "Decrypt", "Cipher", "Crypt", "ContentDao", "ChapterDao", "ChapContent"
+            "Decrypt", "Cipher", "Crypt", "ContentDao", "ChapterDao", "ChapContent",
+            "ChapterContent"
     };
     private static final String[] LAYOUT_MEMBER_MARKERS = {
             "font", "Font", "size", "Size", "typeface", "Typeface",
@@ -1496,8 +1497,14 @@ public final class ChapterProbe {
             return;
         }
         View decor = session.activity.getWindow().getDecorView();
-        decor.invalidate();
-        decor.postDelayed(() -> pulseFontSwap(session), 400L);
+        View pager = session.pagerView.get();
+        if (pager != null) {
+            pager.invalidate();
+            pager.postDelayed(() -> pulseFontSwap(session), 400L);
+        } else {
+            decor.invalidate();
+            decor.postDelayed(() -> pulseFontSwap(session), 400L);
+        }
     }
 
     private static void setTypefaceInternally(Paint paint, Typeface typeface) {
@@ -1885,6 +1892,11 @@ public final class ChapterProbe {
                 visited++;
                 View view = node.view;
                 String className = view.getClass().getName();
+                ReaderSession session = activeReaderSession;
+                if (session != null && session.activity == activity
+                        && "com.sf.ui.novel.reader.single.PagerView".equals(className)) {
+                    session.pagerView = new WeakReference<View>(view);
+                }
                 Integer count = classCounts.get(className);
                 classCounts.put(className, count == null ? 1 : count + 1);
                 if (view instanceof TextView) {
@@ -2025,7 +2037,7 @@ public final class ChapterProbe {
                             hooked++;
                         } catch (Throwable error) {
                             failures++;
-                            safeError("access hook install failed", error);
+                            safeError("access hook install failed " + methodSignature(method), error);
                         }
                     }
                 } catch (Throwable error) {
@@ -2347,6 +2359,7 @@ public final class ChapterProbe {
     private static final class ReaderSession {
         final Activity activity;
         final long endAt;
+        volatile WeakReference<View> pagerView = new WeakReference<View>(null);
         final DrawCensus census = new DrawCensus();
         final DrawCensus layoutCensus = new DrawCensus();
         final RuntimeDrawCensus runtimeCensus = new RuntimeDrawCensus();
