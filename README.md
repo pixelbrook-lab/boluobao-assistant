@@ -1,6 +1,6 @@
 # 菠萝包助手
 
-菠萝包助手（包名 `io.local.blbhook`）是菠萝包轻小说（`com.sfacg`）的本机 libxposed 增强模块。当前版本 `0.5.2`，面向中国版宿主 `5.2.96 (5296)`。
+菠萝包助手（包名 `io.local.blbhook`）是菠萝包轻小说（`com.sfacg`）的本机 libxposed 增强模块。当前版本 `0.5.3`，面向中国版宿主 `5.2.96 (5296)`。
 
 ## 功能
 
@@ -12,7 +12,7 @@
 - 每日 00:00–00:59（UTC+8）维护窗口内自动跳过提交；网络异常按配置重试，风控/登录失效不重复打扰。
 
 ### 书架清单备份
-- 设置面板第 9 张卡片「阅读与备份」提供「导出书架清单（JSON）」与「导出书架清单（CSV）」；通过系统 SAF 文件选择器指定保存位置，支持取消与进度显示。
+- 设置面板主页面 →「阅读与备份」提供「导出书架清单（JSON）」与「导出书架清单（CSV）」；通过系统 SAF 文件选择器指定保存位置，支持取消与进度/结果显示。
 - 仅导出书架分组、书名、作者、分类标识、字数/连载状态、最后阅读章节 ID、未读章数和 UTC+8 最后阅读时间；不含账号 ID，不读取或导出任何章节正文。
 - JSON 为带缩进的 UTF-8；CSV 为带 BOM 的 UTF-8 并遵循 RFC 4180 引号规则，便于 Excel 打开。
 
@@ -32,7 +32,9 @@
 
 1. 安装并启用模块，将作用域设为仅 `com.sfacg`，强制停止并重新打开菠萝包。
 2. 长按主界面底栏「我的」打开菠萝包助手设置面板（如隐藏了底栏或「我的」标签，可长按书架顶部「书架」标题栏或「我的 → 设置」行打开）。
-3. 在顶部自动签到卡片可开关后台定时签到、调整每日签到时间、设置随机延迟/失败重试、开启结果通知或点击「立即测试后台签到」；点击下方 8 个净化分组卡片即可展开微调单项开关，或使用「本页全开 / 本页全关 / 恢复默认」。第 9 张「阅读与备份」卡片用于导出 JSON/CSV 书架清单。
+3. 设置面板采用二级结构：主页面单屏显示「自动签到」、8 个净化分组、「阅读与备份」与「关于」，每行摘要显示当前状态或已启用数量。点按行进入详情，标题栏返回键或系统 BACK 返回主页面；在主页面按 BACK 关闭面板。
+4. 「自动签到」详情分为「状态」「自动」「后台定时签到」：可刷新状态、立即签到、开关后台定时签到、通过系统时间选择器调整每日时间、设置随机延迟/0–3 次失败重试、开启结果通知或点击「立即测试后台签到」。
+5. 每个净化分组详情保留全部单项开关及「本页全开 / 本页全关 / 恢复默认」（恢复前需确认）；「阅读与备份」用于导出 JSON/CSV 书架清单；「关于」可查看版本与隐私说明，或确认后恢复全部默认设置。
 
 ## 隐私
 
@@ -44,12 +46,12 @@
 python D:\ChatGPT\codex\2026-09-21\ban\blbhook\build.py
 ```
 
-产物：`dist/blbhook-v0.5.2.apk`。
+产物：`dist/blbhook-v0.5.3.apk`。
 
 ## 安装与启用
 
 ```bash
-adb install -r dist\blbhook-v0.5.2.apk
+adb install -r dist\blbhook-v0.5.3.apk
 adb shell su -c "/data/adb/modules/zygisk_vector/cli modules enable io.local.blbhook"
 adb shell su -c "/data/adb/modules/zygisk_vector/cli scope add io.local.blbhook com.sfacg/0"
 ```
@@ -65,6 +67,6 @@ adb shell su -c "/data/adb/modules/zygisk_vector/cli scope add io.local.blbhook 
 | `apk-src/java/io/local/blbhook/ShelfExportService.java` | SAF 书架导出任务、节流、取消、进度与文件写入 |
 | `apk-src/java/io/local/blbhook/purify/` | 净化规则目录、配置、布局追踪、弹窗/开屏/引导拦截与可逆视图清理器 |
 | `apk-src/java/io/local/blbhook/sfacg/` | 签到引擎、定时调度算法、书架合并/JSON/CSV、JSON、传输与备用客户端 |
-| `apk-src/java/io/local/blbhook/ui/` | 宿主主题、长按入口（含备用入口）和分组折叠设置面板 |
+| `apk-src/java/io/local/blbhook/ui/` | 宿主主题、长按入口（含备用入口）和二级导航设置面板 |
 | `engine-test/` | 纯 Java 引擎、后台调度算法与净化规则单元测试 |
 | `build.py` | javac + aapt2 + d8 + zipalign + apksigner |
