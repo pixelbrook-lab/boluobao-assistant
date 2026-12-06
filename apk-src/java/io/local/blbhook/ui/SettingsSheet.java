@@ -57,7 +57,7 @@ import io.local.blbhook.sfacg.BgScheduleMath;
  * in code using {@link HostTheme} so the sheet follows Boluobao's light/dark palette.
  */
 public final class SettingsSheet {
-    public static final String MODULE_VERSION = "0.5.3";
+    public static final String MODULE_VERSION = "0.6.0";
     public static final String HOST_VERSION = "5.2.96";
 
     private static final String TAG = "BLBHook";
