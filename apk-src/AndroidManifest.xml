@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.local.blbhook"
-    android:versionCode="9"
-    android:versionName="0.5.1-probe3">
+    android:versionCode="10"
+    android:versionName="0.5.1-probe4">
 
     <uses-sdk
         android:minSdkVersion="26"

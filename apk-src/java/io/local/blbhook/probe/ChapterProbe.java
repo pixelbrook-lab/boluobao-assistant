@@ -3,13 +3,19 @@ package io.local.blbhook.probe;
 import android.app.Activity;
 import android.app.Application;
 import android.content.res.AssetManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
+import java.io.File;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -18,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,13 +44,18 @@ public final class ChapterProbe {
     private static final long PEEK_CAP_BYTES = 4L * 1024L * 1024L;
     private static final int MAX_VIEW_DEPTH = 16;
     private static final int MAX_VIEWS = 6000;
-    private static final int MAX_FONT_ASSETS = 10;
+    private static final int MAX_FONT_EVENTS = 100;
+    private static final long READER_WINDOW_MS = 25000L;
     private static final Pattern CHAP_PATH = Pattern.compile("^/Chaps/(\\d+)", Pattern.CASE_INSENSITIVE);
     private static final Pattern SHELF_PATH = Pattern.compile("^/user/(Pockets|NovelViews)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern IMAGE_FILE = Pattern.compile("(?i)^.+\\.(jpg|jpeg|png|webp|gif|avif|bmp|heic|heif)$");
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
     private static final Object FONT_LOCK = new Object();
-    private static final Set<String> LOGGED_FONT_ASSETS = new HashSet<String>();
+    private static final Set<String> LOGGED_FONT_EVENTS = new HashSet<String>();
+    private static final Map<Typeface, String> TYPEFACE_SOURCES = new IdentityHashMap<Typeface, String>();
+    private static final Map<Typeface.Builder, String> BUILDER_SOURCES = new IdentityHashMap<Typeface.Builder, String>();
     private static volatile WeakReference<Activity> resumedReader = new WeakReference<Activity>(null);
+    private static volatile ReaderSession activeReaderSession;
 
     private ChapterProbe() {
     }
@@ -56,6 +68,7 @@ public final class ChapterProbe {
         String network = "failed";
         String reader = "failed";
         String fonts = "failed";
+        String draw = "failed";
         try {
             network = installNetwork(module, application.getClassLoader());
         } catch (Throwable error) {
@@ -71,8 +84,13 @@ public final class ChapterProbe {
         } catch (Throwable error) {
             safeError("font hook failed", error);
         }
+        try {
+            draw = installDrawHooks(module);
+        } catch (Throwable error) {
+            safeError("draw hook failed", error);
+        }
         Log.i(TAG, "[CHAP-PROBE] hooks installed network=" + network
-                + " reader=" + reader + " fonts=" + fonts);
+                + " reader=" + reader + " fonts=" + fonts + " draw=" + draw);
     }
 
     private static String installNetwork(XposedModule module, ClassLoader loader) throws Exception {
@@ -109,6 +127,9 @@ public final class ChapterProbe {
             return;
         }
         URI uri = URI.create(String.valueOf(url));
+        if (isReaderWindowActive()) {
+            inspectTracedResponse(response, uri);
+        }
         if (!API_HOST.equals(uri.getHost())) {
             return;
         }
@@ -136,6 +157,129 @@ public final class ChapterProbe {
                 Log.i(TAG, line);
             }
         }
+    }
+
+    private static void inspectTracedResponse(Object response, URI uri) throws Exception {
+        int code = ((Number) response.getClass().getMethod("code").invoke(response)).intValue();
+        String contentType = (String) response.getClass().getMethod("header", String.class)
+                .invoke(response, "Content-Type");
+        Log.i(TAG, "[NET-PROBE] host=" + String.valueOf(uri.getHost())
+                + " path=" + safeRequestTarget(uri)
+                + " http=" + code + " bytes=" + responseByteLength(response)
+                + " type=" + safeContentType(contentType));
+    }
+
+    private static long responseByteLength(Object response) throws Exception {
+        String header = (String) response.getClass().getMethod("header", String.class)
+                .invoke(response, "Content-Length");
+        if (header != null) {
+            try {
+                long value = Long.parseLong(header);
+                if (value >= 0) {
+                    return value;
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        Object peeked = response.getClass().getMethod("peekBody", long.class)
+                .invoke(response, PEEK_CAP_BYTES);
+        Object length = peeked.getClass().getMethod("contentLength").invoke(peeked);
+        return length instanceof Number ? ((Number) length).longValue() : -1L;
+    }
+
+    private static String safeContentType(String value) {
+        if (value == null) {
+            return "none";
+        }
+        String type = value.split(";", 2)[0].trim();
+        return type.matches("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+") ? type : "other";
+    }
+
+    public static String safeRequestTarget(String url) {
+        try {
+            return safeRequestTarget(URI.create(url));
+        } catch (Throwable error) {
+            return "<invalid-uri>";
+        }
+    }
+
+    private static String safeRequestTarget(URI uri) {
+        String rawPath = uri.getRawPath();
+        StringBuilder out = new StringBuilder();
+        if (rawPath == null || rawPath.isEmpty()) {
+            out.append('/');
+        } else {
+            String[] segments = rawPath.split("/", -1);
+            for (int i = 0; i < segments.length; i++) {
+                if (i > 0) {
+                    out.append('/');
+                }
+                out.append(safePathSegment(segments[i]));
+            }
+        }
+        String rawQuery = uri.getRawQuery();
+        if (rawQuery != null) {
+            StringBuilder keys = new StringBuilder();
+            for (String part : rawQuery.split("&")) {
+                String key = part.split("=", 2)[0];
+                if (key.isEmpty()) {
+                    continue;
+                }
+                if (keys.length() > 0) {
+                    keys.append('&');
+                }
+                keys.append(safeQueryKey(key));
+            }
+            if (keys.length() > 0) {
+                out.append('?').append(keys);
+            }
+        }
+        return out.toString();
+    }
+
+    private static String safePathSegment(String segment) {
+        if (segment.isEmpty()) {
+            return segment;
+        }
+        Matcher image = IMAGE_FILE.matcher(segment);
+        if (image.matches()) {
+            int dot = segment.lastIndexOf('.');
+            return "<image>." + segment.substring(dot + 1);
+        }
+        for (int i = 0; i < segment.length(); i++) {
+            char c = segment.charAt(i);
+            if (c == '%' || c < 0x20 || c > 0x7E) {
+                return "<segment>";
+            }
+        }
+        return maskNumericRuns(segment);
+    }
+
+    private static String maskNumericRuns(String value) {
+        StringBuilder out = new StringBuilder();
+        int i = 0;
+        while (i < value.length()) {
+            if (value.charAt(i) < '0' || value.charAt(i) > '9') {
+                out.append(value.charAt(i++));
+                continue;
+            }
+            int end = i + 1;
+            while (end < value.length() && value.charAt(end) >= '0' && value.charAt(end) <= '9') {
+                end++;
+            }
+            if (end - i >= 4) {
+                out.append(value, i, i + 3).append('…').append(value, end - 2, end);
+            } else {
+                out.append(value, i, end);
+            }
+            i = end;
+        }
+        return out.toString();
+    }
+
+    private static String safeQueryKey(String key) {
+        String safe = key.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
+        return safe.length() <= 64 ? safe : safe.substring(0, 64);
     }
 
     private static void inspectChapterJson(String body) {
@@ -394,7 +538,7 @@ public final class ChapterProbe {
         int assetHooks = 0;
         for (Method method : Typeface.class.getDeclaredMethods()) {
             Class<?>[] parameters = method.getParameterTypes();
-            if (!method.getName().equals("createFromAsset") || parameters.length < 2
+            if (!method.getName().equals("createFromAsset") || parameters.length != 2
                     || !AssetManager.class.isAssignableFrom(parameters[0])
                     || parameters[1] != String.class) {
                 continue;
@@ -403,9 +547,8 @@ public final class ChapterProbe {
                 Object result = chain.proceed();
                 try {
                     Object path = chain.getArg(1);
-                    if (path instanceof String) {
-                        observeFont((String) path);
-                    }
+                    String source = "asset=" + safeFontLabel(String.valueOf(path));
+                    observeCreatedTypeface(result, source, source);
                 } catch (Throwable error) {
                     safeError("font asset observation failed", error);
                 }
@@ -413,33 +556,155 @@ public final class ChapterProbe {
             });
             assetHooks++;
         }
+
+        int builderConstructors = 0;
+        for (Constructor<?> constructor : Typeface.Builder.class.getDeclaredConstructors()) {
+            final int constructorIndex = builderConstructors;
+            try {
+                module.hook(constructor).setId("blbhook-chapter-probe-font-builder-ctor-" + constructorIndex)
+                        .intercept(chain -> {
+                            Object result = chain.proceed();
+                            try {
+                                Class<?>[] types = constructor.getParameterTypes();
+                                Object[] args = new Object[types.length];
+                                for (int i = 0; i < types.length; i++) {
+                                    args[i] = chain.getArg(i);
+                                }
+                                String argument = builderArgument(types, args);
+                                if (chain.getThisObject() instanceof Typeface.Builder) {
+                                    synchronized (FONT_LOCK) {
+                                        BUILDER_SOURCES.put((Typeface.Builder) chain.getThisObject(), argument);
+                                    }
+                                }
+                                logFontEvent("builder(" + typeList(types) + ") arg=" + argument);
+                            } catch (Throwable error) {
+                                safeError("font builder constructor observation failed", error);
+                            }
+                            return result;
+                        });
+                builderConstructors++;
+            } catch (Throwable error) {
+                safeError("font builder constructor hook failed", error);
+            }
+        }
+
         Method build = Typeface.Builder.class.getDeclaredMethod("build");
         module.hook(build).setId("blbhook-chapter-probe-font-builder").intercept(chain -> {
             Object result = chain.proceed();
             try {
-                observeFont("builder");
+                String source = "unknown";
+                if (chain.getThisObject() instanceof Typeface.Builder) {
+                    synchronized (FONT_LOCK) {
+                        String known = BUILDER_SOURCES.remove(chain.getThisObject());
+                        if (known != null) {
+                            source = known;
+                        }
+                    }
+                }
+                observeCreatedTypeface(result, "builder:" + source,
+                        "builder.build source=" + source);
             } catch (Throwable error) {
                 safeError("font builder observation failed", error);
             }
             return result;
         });
-        return "createFromAsset=" + assetHooks + " Builder.build";
+
+        int fileHooks = 0;
+        for (Method method : Typeface.class.getDeclaredMethods()) {
+            Class<?>[] parameters = method.getParameterTypes();
+            if (!method.getName().equals("createFromFile") || parameters.length != 1
+                    || (parameters[0] != String.class && parameters[0] != File.class)) {
+                continue;
+            }
+            module.hook(method).setId("blbhook-chapter-probe-font-file-" + fileHooks).intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    String argument = "File:" + fileName(chain.getArg(0));
+                    observeCreatedTypeface(result, "file:" + fileName(chain.getArg(0)),
+                            "createFromFile(" + parameters[0].getSimpleName() + ") arg=" + argument);
+                } catch (Throwable error) {
+                    safeError("font file observation failed", error);
+                }
+                return result;
+            });
+            fileHooks++;
+        }
+
+        Method create = Typeface.class.getDeclaredMethod("create", String.class, int.class);
+        module.hook(create).setId("blbhook-chapter-probe-font-create").intercept(chain -> {
+            Object result = chain.proceed();
+            try {
+                String family = safeFontLabel(String.valueOf(chain.getArg(0)));
+                observeCreatedTypeface(result, "family:" + family,
+                        "create(String,int) arg=family:" + family);
+            } catch (Throwable error) {
+                safeError("font family observation failed", error);
+            }
+            return result;
+        });
+        return "createFromAsset=" + assetHooks + " builderConstructors=" + builderConstructors
+                + " Builder.build createFromFile=" + fileHooks + " create(String,int)";
     }
 
-    private static void observeFont(String asset) {
-        Activity reader = resumedReader.get();
-        if (reader == null || reader.isFinishing() || reader.isDestroyed()) {
-            return;
+    private static String builderArgument(Class<?>[] types, Object[] args) {
+        for (int i = 0; i < types.length; i++) {
+            if (AssetManager.class.isAssignableFrom(types[i])) {
+                String path = i + 1 < args.length && args[i + 1] instanceof String
+                        ? (String) args[i + 1] : "unknown";
+                return "AssetManager:" + safeFontLabel(path);
+            }
+            if (types[i] == File.class || types[i] == String.class) {
+                return "File:" + fileName(args[i]);
+            }
         }
+        return types.length == 0 ? "none" : types[0].getSimpleName();
+    }
+
+    private static String fileName(Object value) {
+        if (value instanceof File) {
+            return safeFontLabel(((File) value).getName());
+        }
+        if (value instanceof String) {
+            return safeFontLabel(new File((String) value).getName());
+        }
+        return value == null ? "null" : value.getClass().getSimpleName();
+    }
+
+    private static String typeList(Class<?>[] types) {
+        StringBuilder out = new StringBuilder();
+        for (Class<?> type : types) {
+            if (out.length() > 0) {
+                out.append(',');
+            }
+            out.append(type.getSimpleName());
+        }
+        return out.toString();
+    }
+
+    private static String safeFontLabel(String value) {
+        String safe = value.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
+        return safe.length() <= 120 ? safe : safe.substring(0, 120);
+    }
+
+    private static void observeCreatedTypeface(Object result, String source, String event) {
+        if (result instanceof Typeface) {
+            synchronized (FONT_LOCK) {
+                TYPEFACE_SOURCES.put((Typeface) result, source);
+            }
+        }
+        logFontEvent(event);
+    }
+
+    private static void logFontEvent(String event) {
+        String stack = stackSummary(new Throwable().getStackTrace());
+        String key = event + '|' + stack;
         synchronized (FONT_LOCK) {
-            if (LOGGED_FONT_ASSETS.contains(asset) || LOGGED_FONT_ASSETS.size() >= MAX_FONT_ASSETS) {
+            if (LOGGED_FONT_EVENTS.contains(key) || LOGGED_FONT_EVENTS.size() >= MAX_FONT_EVENTS) {
                 return;
             }
-            LOGGED_FONT_ASSETS.add(asset);
+            LOGGED_FONT_EVENTS.add(key);
         }
-        String safeAsset = asset.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
-        Log.i(TAG, "[FONT-PROBE] asset=" + safeAsset
-                + " stack=" + stackSummary(new Throwable().getStackTrace()));
+        Log.i(TAG, "[FONT-PROBE] " + event + " stack=" + stack);
     }
 
     public static String stackSummary(StackTraceElement[] frames) {
@@ -447,7 +712,12 @@ public final class ChapterProbe {
         int count = 0;
         for (StackTraceElement frame : frames) {
             String className = frame.getClassName();
-            if (className.startsWith("android.") || className.startsWith("io.local.blbhook.")) {
+            if (className.startsWith("org.matrix.")
+                    || className.startsWith("io.local.blbhook")
+                    || className.startsWith("java.lang.reflect")
+                    || className.startsWith("de.robv")
+                    || className.startsWith("LSPosed")
+                    || className.startsWith("android.graphics.Typeface")) {
                 continue;
             }
             if (count > 0) {
@@ -455,11 +725,131 @@ public final class ChapterProbe {
             }
             out.append(className).append('.').append(frame.getMethodName());
             count++;
-            if (count == 6) {
+            if (count == 8) {
                 break;
             }
         }
         return out.toString();
+    }
+
+    private static String installDrawHooks(XposedModule module) {
+        int hooks = 0;
+        int failures = 0;
+        Class<?>[] stringText = {String.class, float.class, float.class, Paint.class};
+        Class<?>[] sequenceText = {CharSequence.class, int.class, int.class,
+                float.class, float.class, Paint.class};
+        Class<?>[] arrayText = {char[].class, int.class, int.class,
+                float.class, float.class, Paint.class};
+        Class<?>[] runPrefix = {String.class, int.class, int.class, int.class, int.class,
+                float.class, float.class, boolean.class, Paint.class};
+        if (installDrawHook(module, "drawText", stringText, DrawKind.TEXT)) {
+            hooks++;
+        } else {
+            failures++;
+        }
+        if (installDrawHook(module, "drawText", sequenceText, DrawKind.TEXT_RANGE)) {
+            hooks++;
+        } else {
+            failures++;
+        }
+        if (installDrawHook(module, "drawText", arrayText, DrawKind.TEXT_ARRAY)) {
+            hooks++;
+        } else {
+            failures++;
+        }
+        boolean stringRun = installDrawHook(module, "drawTextRun", runPrefix, DrawKind.TEXT_RUN_RANGE);
+        if (stringRun) {
+            hooks++;
+        }
+        runPrefix[0] = CharSequence.class;
+        if (installDrawHook(module, "drawTextRun", runPrefix, DrawKind.TEXT_RUN_RANGE)) {
+            hooks++;
+        } else {
+            failures++;
+        }
+        runPrefix[0] = char[].class;
+        if (installDrawHook(module, "drawTextRun", runPrefix, DrawKind.TEXT_RUN_ARRAY)) {
+            hooks++;
+        } else {
+            failures++;
+        }
+        Class<?>[] bitmapXY = {Bitmap.class, float.class, float.class, Paint.class};
+        Class<?>[] bitmapRects = {Bitmap.class, Rect.class, Rect.class, Paint.class};
+        if (installDrawHook(module, "drawBitmap", bitmapXY, DrawKind.BITMAP)) {
+            hooks++;
+        } else {
+            failures++;
+        }
+        if (installDrawHook(module, "drawBitmap", bitmapRects, DrawKind.BITMAP)) {
+            hooks++;
+        } else {
+            failures++;
+        }
+        return "hooks=" + hooks + " failures=" + failures + " stringRun=" + stringRun;
+    }
+
+    private static boolean installDrawHook(XposedModule module, String name,
+            Class<?>[] parameters, DrawKind kind) {
+        try {
+            Method method = Canvas.class.getDeclaredMethod(name, parameters);
+            module.hook(method).setId("blbhook-chapter-probe-draw-" + name + '-' + kind).intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    ReaderSession session = currentReaderSession();
+                    if (session == null) {
+                        return result;
+                    }
+                    Paint paint = (Paint) chain.getArg(parameters.length - 1);
+                    switch (kind) {
+                        case TEXT:
+                            session.census.addText((String) chain.getArg(0), paint);
+                            break;
+                        case TEXT_RANGE:
+                        case TEXT_RUN_RANGE:
+                            session.census.addText((CharSequence) chain.getArg(0),
+                                    ((Number) chain.getArg(1)).intValue(),
+                                    ((Number) chain.getArg(2)).intValue(), paint);
+                            break;
+                        case TEXT_ARRAY:
+                            session.census.addText((char[]) chain.getArg(0),
+                                    ((Number) chain.getArg(1)).intValue(),
+                                    ((Number) chain.getArg(1)).intValue()
+                                            + ((Number) chain.getArg(2)).intValue(), paint);
+                            break;
+                        case TEXT_RUN_ARRAY:
+                            session.census.addText((char[]) chain.getArg(0),
+                                    ((Number) chain.getArg(1)).intValue(),
+                                    ((Number) chain.getArg(2)).intValue(), paint);
+                            break;
+                        case BITMAP:
+                            session.census.addBitmap(paint);
+                            break;
+                    }
+                } catch (Throwable error) {
+                    safeError("draw observation failed", error);
+                }
+                return result;
+            });
+            return true;
+        } catch (NoSuchMethodException missing) {
+            return false;
+        } catch (Throwable error) {
+            safeError("draw hook install failed", error);
+            return false;
+        }
+    }
+
+    private static ReaderSession currentReaderSession() {
+        ReaderSession session = activeReaderSession;
+        if (session == null || System.currentTimeMillis() >= session.endAt
+                || resumedReader.get() != session.activity) {
+            return null;
+        }
+        return session;
+    }
+
+    private static boolean isReaderWindowActive() {
+        return currentReaderSession() != null;
     }
 
     private static void observeReader(Object self) {
@@ -471,9 +861,15 @@ public final class ChapterProbe {
             return;
         }
         resumedReader = new WeakReference<Activity>(activity);
+        ReaderSession session = new ReaderSession(activity, System.currentTimeMillis() + READER_WINDOW_MS);
+        activeReaderSession = session;
         View decor = activity.getWindow().getDecorView();
         decor.postDelayed(() -> inspectReader(activity), 1500L);
         decor.postDelayed(() -> inspectReader(activity), 4000L);
+        for (int second = 5; second <= 25; second += 5) {
+            final int elapsed = second;
+            decor.postDelayed(() -> summarizeReader(session, elapsed), second * 1000L);
+        }
     }
 
     private static void clearReader(Object self) {
@@ -484,6 +880,20 @@ public final class ChapterProbe {
         Activity reader = resumedReader.get();
         if (reader == activity) {
             resumedReader = new WeakReference<Activity>(null);
+            ReaderSession session = activeReaderSession;
+            if (session != null && session.activity == activity) {
+                activeReaderSession = null;
+            }
+        }
+    }
+
+    private static void summarizeReader(ReaderSession session, int elapsedSeconds) {
+        if (activeReaderSession != session || resumedReader.get() != session.activity) {
+            return;
+        }
+        Log.i(TAG, session.census.summary(elapsedSeconds));
+        if (elapsedSeconds == 25) {
+            activeReaderSession = null;
         }
     }
 
@@ -642,6 +1052,174 @@ public final class ChapterProbe {
         try {
             Log.e(TAG, "[CHAP-PROBE] " + message + ": " + error.getClass().getSimpleName());
         } catch (Throwable ignored) {
+        }
+    }
+
+    private enum DrawKind {
+        TEXT,
+        TEXT_RANGE,
+        TEXT_ARRAY,
+        TEXT_RUN_RANGE,
+        TEXT_RUN_ARRAY,
+        BITMAP
+    }
+
+    private static final class ReaderSession {
+        final Activity activity;
+        final long endAt;
+        final DrawCensus census = new DrawCensus();
+
+        ReaderSession(Activity activity, long endAt) {
+            this.activity = activity;
+            this.endAt = endAt;
+        }
+    }
+
+    private static final class DrawCensus {
+        long drawTextCalls;
+        long drawBitmapCalls;
+        long total;
+        long ascii;
+        long cjkUnified;
+        long cjkExtA;
+        long cjkExtBPlus;
+        long privateUse;
+        long otherNonAscii;
+        long nullTypefaceCalls;
+        final IdentityHashMap<Typeface, Long> typefaceCalls = new IdentityHashMap<Typeface, Long>();
+
+        synchronized void addText(String text, Paint paint) {
+            if (text == null) {
+                drawTextCalls++;
+                observePaint(paint);
+                return;
+            }
+            addText((CharSequence) text, 0, text.length(), paint);
+        }
+
+        synchronized void addText(CharSequence text, int start, int end, Paint paint) {
+            drawTextCalls++;
+            if (text != null) {
+                int safeStart = Math.max(0, Math.min(start, text.length()));
+                int safeEnd = Math.max(safeStart, Math.min(end, text.length()));
+                int offset = safeStart;
+                while (offset < safeEnd) {
+                    int codePoint = Character.codePointAt(text, offset);
+                    offset += Character.charCount(codePoint);
+                    if (offset > safeEnd) {
+                        break;
+                    }
+                    addCodePoint(codePoint);
+                }
+            }
+            observePaint(paint);
+        }
+
+        synchronized void addText(char[] text, int start, int end, Paint paint) {
+            drawTextCalls++;
+            if (text != null) {
+                int safeStart = Math.max(0, Math.min(start, text.length));
+                int safeEnd = Math.max(safeStart, Math.min(end, text.length));
+                int offset = safeStart;
+                while (offset < safeEnd) {
+                    int codePoint = Character.codePointAt(text, offset, safeEnd);
+                    offset += Character.charCount(codePoint);
+                    addCodePoint(codePoint);
+                }
+            }
+            observePaint(paint);
+        }
+
+        synchronized void addBitmap(Paint paint) {
+            drawBitmapCalls++;
+            observePaint(paint);
+        }
+
+        private void addCodePoint(int codePoint) {
+            total++;
+            if (codePoint <= 0x7F) {
+                ascii++;
+            } else if (codePoint >= 0x4E00 && codePoint <= 0x9FFF) {
+                cjkUnified++;
+            } else if (codePoint >= 0x3400 && codePoint <= 0x4DBF) {
+                cjkExtA++;
+            } else if (codePoint >= 0x20000 && codePoint <= 0x3FFFF) {
+                cjkExtBPlus++;
+            } else if (codePoint >= 0xE000 && codePoint <= 0xF8FF) {
+                privateUse++;
+            } else {
+                otherNonAscii++;
+            }
+        }
+
+        private void observePaint(Paint paint) {
+            Typeface typeface = paint == null ? null : paint.getTypeface();
+            if (typeface == null) {
+                nullTypefaceCalls++;
+                return;
+            }
+            Long count = typefaceCalls.get(typeface);
+            typefaceCalls.put(typeface, count == null ? 1L : count + 1L);
+        }
+
+        synchronized String summary(int elapsedSeconds) {
+            StringBuilder out = new StringBuilder("[DRAW-PROBE] elapsed=")
+                    .append(elapsedSeconds).append("s drawTextCalls=").append(drawTextCalls)
+                    .append(" chars=").append(total)
+                    .append(" ascii=").append(ascii)
+                    .append(" cjkUnified=").append(cjkUnified)
+                    .append(" cjkExtA=").append(cjkExtA)
+                    .append(" cjkExtBPlus=").append(cjkExtBPlus)
+                    .append(" privateUse=").append(privateUse)
+                    .append(" otherNonAscii=").append(otherNonAscii)
+                    .append(" asciiPm=").append(perMille(ascii, total))
+                    .append(" cjkUnifiedPm=").append(perMille(cjkUnified, total))
+                    .append(" cjkExtAPm=").append(perMille(cjkExtA, total))
+                    .append(" cjkExtBPlusPm=").append(perMille(cjkExtBPlus, total))
+                    .append(" privateUsePm=").append(perMille(privateUse, total))
+                    .append(" otherNonAsciiPm=").append(perMille(otherNonAscii, total))
+                    .append(" drawBitmapCalls=").append(drawBitmapCalls)
+                    .append(" typefaceDistinct=")
+                    .append(typefaceCalls.size() + (nullTypefaceCalls > 0 ? 1 : 0))
+                    .append(" typefaces=[");
+            boolean first = true;
+            for (Map.Entry<Typeface, Long> entry : typefaceCalls.entrySet()) {
+                if (!first) {
+                    out.append(',');
+                }
+                first = false;
+                out.append(typefaceLabel(entry.getKey())).append('=').append(entry.getValue());
+            }
+            if (nullTypefaceCalls > 0) {
+                if (!first) {
+                    out.append(',');
+                }
+                out.append("null=").append(nullTypefaceCalls);
+            }
+            return out.append(']').toString();
+        }
+
+        private String typefaceLabel(Typeface typeface) {
+            if (typeface == Typeface.DEFAULT) {
+                return "DEFAULT";
+            }
+            if (typeface == Typeface.DEFAULT_BOLD) {
+                return "DEFAULT_BOLD";
+            }
+            if (typeface == Typeface.SERIF) {
+                return "SERIF";
+            }
+            if (typeface == Typeface.SANS_SERIF) {
+                return "SANS_SERIF";
+            }
+            if (typeface == Typeface.MONOSPACE) {
+                return "MONOSPACE";
+            }
+            String source;
+            synchronized (FONT_LOCK) {
+                source = TYPEFACE_SOURCES.get(typeface);
+            }
+            return "other(" + (source == null ? typeface.getClass().getName() : source) + ')';
         }
     }
 

@@ -60,6 +60,28 @@ public final class ChapterProbeTest {
         };
         assertEquals("com.sf.ui.novel.reader.ReaderActivity.loadFont|okhttp3.internal.Util.ignore",
                 ChapterProbe.stackSummary(stack));
+        StackTraceElement[] filteredStack = new StackTraceElement[] {
+                new StackTraceElement("org.matrix.vector.impl.hooks.VectorChain", "proceed", null, -1),
+                new StackTraceElement("java.lang.reflect.Method", "invoke", null, -1),
+                new StackTraceElement("de.robv.android.xposed.XposedBridge", "invoke", null, -1),
+                new StackTraceElement("LSPosed.bridge.HookBridge", "invoke", null, -1),
+                new StackTraceElement("android.graphics.Typeface$Builder", "build", null, -1),
+                new StackTraceElement("com.sf.ui.novel.reader.single.PagerView", "loadFont", null, -1)
+        };
+        assertEquals("com.sf.ui.novel.reader.single.PagerView.loadFont",
+                ChapterProbe.stackSummary(filteredStack));
+
+        assertEquals("/Chaps/123…89/v1/987…65?expand&flag",
+                ChapterProbe.safeRequestTarget("https://api.sfacg.com/Chaps/123456789/v1/98765"
+                        + "?expand=DO_NOT_LOG&flag"));
+        assertEquals("/objects/123…45/<image>.webp?token&size",
+                ChapterProbe.safeRequestTarget("https://cdn.example.com/objects/12345/DO_NOT_LOG.webp"
+                        + "?token=DO_NOT_LOG&size=DO_NOT_LOG"));
+        assertEquals("/reader/<segment>/abc123…89?key",
+                ChapterProbe.safeRequestTarget("https://api.sfacg.com/reader/%E4%B8%AD/abc123456789"
+                        + "?key=DO_NOT_LOG"));
+        assertNotContains(ChapterProbe.safeRequestTarget("https://cdn.example.com/a.png?x=DO_NOT_LOG"),
+                "DO_NOT_LOG");
 
         List<String> schema = ChapterProbe.shelfSchemaLines("{\"status\":200,\"msg\":\"DO_NOT_LOG\","
                 + "\"data\":{\"page\":1,\"list\":[{\"novelName\":\"DO_NOT_LOG\","
