@@ -1534,8 +1534,15 @@ public final class ChapterProbe {
         }
         if (session.swapScheduled) {
             View decor = session.activity.getWindow().getDecorView();
-            decor.invalidate();
-            Log.i(TAG, "[FONT-SWAP] restored paints=" + restored + " reason=" + reason);
+            View pager = session.pagerView.get();
+            if (pager != null) {
+                pager.invalidate();
+                pager.postDelayed(pager::invalidate, 400L);
+            } else {
+                decor.invalidate();
+            }
+            Log.i(TAG, "[FONT-SWAP] restored paints=" + restored + " reason=" + reason
+                    + " redrawTarget=" + (pager == null ? "decor" : "pager"));
         }
     }
 
