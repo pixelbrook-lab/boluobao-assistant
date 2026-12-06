@@ -13,6 +13,7 @@ import java.lang.reflect.Method;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +34,7 @@ public final class ChapterProbe {
     private static final int MAX_VIEW_DEPTH = 12;
     private static final int MAX_VIEWS = 4000;
     private static final Pattern CHAP_PATH = Pattern.compile("^/Chaps/(\\d+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SHELF_PATH = Pattern.compile("^/user/(Pockets|NovelViews)", Pattern.CASE_INSENSITIVE);
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
 
     private ChapterProbe() {
@@ -96,21 +98,32 @@ public final class ChapterProbe {
             return;
         }
         String path = uri.getPath();
-        Matcher matcher = path == null ? null : CHAP_PATH.matcher(path);
-        if (matcher == null || !matcher.find()) {
+        Matcher chapterMatcher = path == null ? null : CHAP_PATH.matcher(path);
+        Matcher shelfMatcher = path == null ? null : SHELF_PATH.matcher(path);
+        boolean isChapter = chapterMatcher != null && chapterMatcher.find();
+        boolean isShelf = !isChapter && shelfMatcher != null && shelfMatcher.find();
+        if (!isChapter && !isShelf) {
             return;
         }
-        String id = matcher.group(1);
         Object peeked = response.getClass().getMethod("peekBody", long.class)
                 .invoke(response, PEEK_CAP_BYTES);
         String body = (String) peeked.getClass().getMethod("string").invoke(peeked);
         int code = ((Number) response.getClass().getMethod("code").invoke(response)).intValue();
         int bytes = body.getBytes(StandardCharsets.UTF_8).length;
-        Log.i(TAG, "[CHAP-PROBE] path=/Chaps/" + maskId(id) + " http=" + code + " bytes=" + bytes);
-        inspectJson(body);
+        if (isChapter) {
+            String id = chapterMatcher.group(1);
+            Log.i(TAG, "[CHAP-PROBE] path=/Chaps/" + maskId(id) + " http=" + code + " bytes=" + bytes);
+            inspectChapterJson(body);
+        } else {
+            Log.i(TAG, "[SHELF-PROBE] path=/user/" + shelfMatcher.group(1)
+                    + " http=" + code + " bytes=" + bytes);
+            for (String line : shelfSchemaLines(body)) {
+                Log.i(TAG, line);
+            }
+        }
     }
 
-    private static void inspectJson(String body) {
+    private static void inspectChapterJson(String body) {
         Object parsed = MiniJson.parse(body);
         if (!(parsed instanceof Map)) {
             Log.i(TAG, "[CHAP-PROBE] jsonRoot=" + typeName(parsed));
@@ -161,6 +174,111 @@ public final class ChapterProbe {
             source = "none";
         }
         Log.i(TAG, "[CHAP-PROBE] contentSource=" + source + " " + rangeHistogram((String) content));
+    }
+
+    public static List<String> shelfSchemaLines(String body) {
+        List<String> lines = new ArrayList<String>();
+        Object parsed = MiniJson.parse(body);
+        if (!(parsed instanceof Map)) {
+            lines.add("[SHELF-PROBE] jsonRoot=" + typeName(parsed));
+            return lines;
+        }
+        Map<?, ?> root = (Map<?, ?>) parsed;
+        StringBuilder rootKeys = new StringBuilder("[SHELF-PROBE] keys=[");
+        appendKeyNames(rootKeys, root);
+        rootKeys.append(']');
+        lines.add(rootKeys.toString());
+
+        boolean dataPresent = root.containsKey("data");
+        Object data = dataPresent ? root.get("data") : null;
+        lines.add("[SHELF-PROBE] data.present=" + dataPresent + " data.type=" + typeName(data));
+        if (data instanceof Map) {
+            Map<?, ?> dataMap = (Map<?, ?>) data;
+            for (Object keyObject : dataMap.keySet()) {
+                String key = String.valueOf(keyObject);
+                lines.add("[SHELF-PROBE] data.field key=" + key
+                        + " type=" + typeName(dataMap.get(key)));
+            }
+            for (Map.Entry<?, ?> entry : dataMap.entrySet()) {
+                if (entry.getValue() instanceof List) {
+                    appendArraySchema(lines, "data." + String.valueOf(entry.getKey()),
+                            (List<?>) entry.getValue());
+                }
+            }
+        } else if (data instanceof List) {
+            appendArraySchema(lines, "data", (List<?>) data);
+        }
+        return lines;
+    }
+
+    private static void appendKeyNames(StringBuilder out, Map<?, ?> map) {
+        boolean first = true;
+        for (Object key : map.keySet()) {
+            if (!first) {
+                out.append(',');
+            }
+            first = false;
+            out.append(String.valueOf(key));
+        }
+    }
+
+    private static void appendArraySchema(List<String> lines, String label, List<?> items) {
+        lines.add("[SHELF-PROBE] " + label + ".count=" + items.size());
+        if (items.isEmpty()) {
+            return;
+        }
+        Object first = items.get(0);
+        lines.add("[SHELF-PROBE] " + label + ".first.type=" + typeName(first));
+        if (!(first instanceof Map)) {
+            return;
+        }
+        for (Map.Entry<?, ?> entry : ((Map<?, ?>) first).entrySet()) {
+            String key = String.valueOf(entry.getKey());
+            Object value = entry.getValue();
+            StringBuilder field = new StringBuilder("[SHELF-PROBE] ")
+                    .append(label).append(".first key=").append(key)
+                    .append(" type=").append(typeName(value));
+            if (value instanceof String) {
+                String string = (String) value;
+                field.append(" stringLength=").append(string.length());
+                if (isProgressField(key)) {
+                    field.append(" raw=").append(truncateRaw(string));
+                }
+            } else if (value instanceof Number) {
+                field.append(" masked=").append(maskShelfNumber((Number) value));
+            } else if (value instanceof Boolean) {
+                field.append(" value=").append(value);
+            }
+            lines.add(field.toString());
+        }
+    }
+
+    private static boolean isProgressField(String key) {
+        return key.contains("time") || key.contains("Time") || key.contains("date")
+                || key.contains("progress") || key.contains("record")
+                || (key.contains("chapter") && key.contains("Id"));
+    }
+
+    private static String truncateRaw(String value) {
+        String safe = value.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
+        return safe.length() <= 40 ? safe : safe.substring(0, 40);
+    }
+
+    private static String maskShelfNumber(Number value) {
+        String text = String.valueOf(value);
+        StringBuilder masked = new StringBuilder();
+        if (text.startsWith("-")) {
+            masked.append('-');
+        }
+        int digits = 0;
+        for (int i = 0; i < text.length() && digits < 2; i++) {
+            char c = text.charAt(i);
+            if (c >= '0' && c <= '9') {
+                masked.append(c);
+                digits++;
+            }
+        }
+        return masked.append('…').toString();
     }
 
     private static void appendField(StringBuilder out, String label, Map<?, ?> map, String key,
