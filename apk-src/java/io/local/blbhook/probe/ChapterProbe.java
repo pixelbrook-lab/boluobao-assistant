@@ -2,19 +2,23 @@ package io.local.blbhook.probe;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.res.AssetManager;
 import android.graphics.Typeface;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.EditText;
 import android.widget.TextView;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -31,11 +35,15 @@ public final class ChapterProbe {
     private static final String TAG = "BLBHook";
     private static final String API_HOST = "api.sfacg.com";
     private static final long PEEK_CAP_BYTES = 4L * 1024L * 1024L;
-    private static final int MAX_VIEW_DEPTH = 12;
-    private static final int MAX_VIEWS = 4000;
+    private static final int MAX_VIEW_DEPTH = 16;
+    private static final int MAX_VIEWS = 6000;
+    private static final int MAX_FONT_ASSETS = 10;
     private static final Pattern CHAP_PATH = Pattern.compile("^/Chaps/(\\d+)", Pattern.CASE_INSENSITIVE);
     private static final Pattern SHELF_PATH = Pattern.compile("^/user/(Pockets|NovelViews)", Pattern.CASE_INSENSITIVE);
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
+    private static final Object FONT_LOCK = new Object();
+    private static final Set<String> LOGGED_FONT_ASSETS = new HashSet<String>();
+    private static volatile WeakReference<Activity> resumedReader = new WeakReference<Activity>(null);
 
     private ChapterProbe() {
     }
@@ -47,6 +55,7 @@ public final class ChapterProbe {
         }
         String network = "failed";
         String reader = "failed";
+        String fonts = "failed";
         try {
             network = installNetwork(module, application.getClassLoader());
         } catch (Throwable error) {
@@ -57,7 +66,13 @@ public final class ChapterProbe {
         } catch (Throwable error) {
             safeError("reader hook failed", error);
         }
-        Log.i(TAG, "[CHAP-PROBE] hooks installed network=" + network + " reader=" + reader);
+        try {
+            fonts = installFontHooks(module);
+        } catch (Throwable error) {
+            safeError("font hook failed", error);
+        }
+        Log.i(TAG, "[CHAP-PROBE] hooks installed network=" + network
+                + " reader=" + reader + " fonts=" + fonts);
     }
 
     private static String installNetwork(XposedModule module, ClassLoader loader) throws Exception {
@@ -124,56 +139,81 @@ public final class ChapterProbe {
     }
 
     private static void inspectChapterJson(String body) {
+        for (String line : chapterSchemaLines(body)) {
+            Log.i(TAG, line);
+        }
+    }
+
+    public static List<String> chapterSchemaLines(String body) {
+        List<String> lines = new ArrayList<String>();
         Object parsed = MiniJson.parse(body);
         if (!(parsed instanceof Map)) {
-            Log.i(TAG, "[CHAP-PROBE] jsonRoot=" + typeName(parsed));
-            return;
+            lines.add("[CHAP-PROBE] jsonRoot=" + typeName(parsed));
+            return lines;
         }
         Map<?, ?> root = (Map<?, ?>) parsed;
         StringBuilder keys = new StringBuilder("[CHAP-PROBE] keys=[");
-        boolean first = true;
-        for (Object key : root.keySet()) {
-            if (!first) {
-                keys.append(',');
-            }
-            first = false;
-            keys.append(String.valueOf(key));
-        }
+        appendKeyNames(keys, root);
         keys.append(']');
-        Log.i(TAG, keys.toString());
+        lines.add(keys.toString());
 
-        Object expandValue = root.get("expand");
+        boolean wrapped = root.containsKey("status") && root.get("data") instanceof Map;
+        Map<?, ?> source = wrapped ? (Map<?, ?>) root.get("data") : root;
+        String prefix = wrapped ? "data" : "root";
+        if (wrapped) {
+            StringBuilder dataKeys = new StringBuilder("[CHAP-PROBE] data.keys=[");
+            appendKeyNames(dataKeys, source);
+            dataKeys.append(']');
+            lines.add(dataKeys.toString());
+            for (Map.Entry<?, ?> entry : source.entrySet()) {
+                lines.add("[CHAP-PROBE] data.field key=" + String.valueOf(entry.getKey())
+                        + " type=" + typeName(entry.getValue()));
+            }
+        }
+
+        Object expandValue = source.get("expand");
         Map<?, ?> expand = expandValue instanceof Map ? (Map<?, ?>) expandValue : null;
         StringBuilder fields = new StringBuilder("[CHAP-PROBE] fields");
-        appendField(fields, "expand", root, "expand", true, false);
-        appendField(fields, "content", root, "content", true, false);
-        appendField(fields, "expand.content", expand, "content", expand != null, false);
-        appendField(fields, "expand.isContentEncrypted", expand, "isContentEncrypted", expand != null, true);
-        Log.i(TAG, fields.toString());
+        appendField(fields, prefix + ".expand", source, "expand", true);
+        appendField(fields, prefix + ".content", source, "content", true);
+        appendField(fields, prefix + ".expand.content", expand, "content", expand != null);
+        appendField(fields, prefix + ".isContentEncrypted", source, "isContentEncrypted", true);
+        appendField(fields, prefix + ".expand.isContentEncrypted", expand, "isContentEncrypted", expand != null);
+        appendField(fields, prefix + ".paragraphs", source, "paragraphs", true);
+        appendField(fields, prefix + ".expand.paragraphs", expand, "paragraphs", expand != null);
+        appendField(fields, prefix + ".title", source, "title", true);
+        lines.add(fields.toString());
 
-        StringBuilder extras = new StringBuilder("[CHAP-PROBE] extras");
-        appendId(extras, "chapId", root);
-        appendId(extras, "novelId", root);
-        boolean paragraphsPresent = expand != null && expand.containsKey("paragraphs");
-        Object paragraphs = paragraphsPresent ? expand.get("paragraphs") : null;
-        extras.append(" expand.paragraphs.present=").append(paragraphsPresent)
-                .append(" expand.paragraphs.array=").append(paragraphs instanceof List);
-        if (paragraphs instanceof List) {
-            extras.append(" expand.paragraphs.length=").append(((List<?>) paragraphs).size());
-        }
-        Log.i(TAG, extras.toString());
+        StringBuilder ids = new StringBuilder("[CHAP-PROBE] ids");
+        appendId(ids, prefix + ".chapId", source, "chapId");
+        appendId(ids, prefix + ".novelId", source, "novelId");
+        appendId(ids, prefix + ".volumeId", source, "volumeId");
+        lines.add(ids.toString());
 
-        Object content = expand == null ? null : expand.get("content");
-        String source = "expand.content";
-        if (!(content instanceof String)) {
-            content = root.get("content");
-            source = "content";
+        String directContent = source.get("content") instanceof String
+                ? (String) source.get("content") : null;
+        String expandContent = expand != null && expand.get("content") instanceof String
+                ? (String) expand.get("content") : null;
+        if (directContent != null && directContent.length() > 0) {
+            lines.add("[CHAP-PROBE] histogram source=" + prefix + ".content "
+                    + rangeHistogram(directContent));
         }
-        if (!(content instanceof String)) {
-            content = "";
-            source = "none";
+        if (expandContent != null && expandContent.length() > 0) {
+            lines.add("[CHAP-PROBE] histogram source=" + prefix + ".expand.content "
+                    + rangeHistogram(expandContent));
         }
-        Log.i(TAG, "[CHAP-PROBE] contentSource=" + source + " " + rangeHistogram((String) content));
+        StringBuilder concatenated = new StringBuilder();
+        if (directContent != null) {
+            concatenated.append(directContent);
+        }
+        if (expandContent != null) {
+            concatenated.append(expandContent);
+        }
+        if (concatenated.length() > 0) {
+            lines.add("[CHAP-PROBE] histogram source=" + prefix + ".content+"
+                    + prefix + ".expand.content " + rangeHistogram(concatenated.toString()));
+        }
+        return lines;
     }
 
     public static List<String> shelfSchemaLines(String body) {
@@ -282,7 +322,7 @@ public final class ChapterProbe {
     }
 
     private static void appendField(StringBuilder out, String label, Map<?, ?> map, String key,
-            boolean parentPresent, boolean includeBoolean) {
+            boolean parentPresent) {
         boolean present = parentPresent && map != null && map.containsKey(key);
         Object value = present ? map.get(key) : null;
         out.append(' ').append(label).append(".present=").append(present);
@@ -290,23 +330,26 @@ public final class ChapterProbe {
             return;
         }
         out.append(' ').append(label).append(".type=").append(typeName(value));
-        if (value instanceof String) {
-            out.append(' ').append(label).append(".length=").append(((String) value).length());
+        if (value instanceof String || value instanceof List) {
+            int length = value instanceof String
+                    ? ((String) value).length() : ((List<?>) value).size();
+            out.append(' ').append(label).append(".length=").append(length);
         }
-        if (includeBoolean && value instanceof Boolean) {
+        if (value instanceof Boolean) {
             out.append(' ').append(label).append(".value=").append(value);
         }
     }
 
-    private static void appendId(StringBuilder out, String key, Map<?, ?> root) {
-        boolean present = root.containsKey(key);
-        Object value = present ? root.get(key) : null;
-        out.append(' ').append(key).append(".present=").append(present);
+    private static void appendId(StringBuilder out, String label, Map<?, ?> map, String key) {
+        boolean present = map.containsKey(key);
+        Object value = present ? map.get(key) : null;
+        out.append(' ').append(label).append(".present=").append(present);
         if (present) {
-            out.append(' ').append(key).append(".type=").append(typeName(value));
+            out.append(' ').append(label).append(".type=").append(typeName(value));
         }
-        if (value instanceof Number) {
-            out.append(' ').append(key).append(".value=").append(maskId(String.valueOf(value)));
+        String string = value instanceof String ? (String) value : null;
+        if (value instanceof Number || (string != null && string.matches("-?\\d+"))) {
+            out.append(' ').append(label).append(".value=").append(maskId(String.valueOf(value)));
         }
     }
 
@@ -335,7 +378,88 @@ public final class ChapterProbe {
             }
             return result;
         });
-        return "Activity.onResume";
+        Method onPause = Activity.class.getDeclaredMethod("onPause");
+        module.hook(onPause).setId("blbhook-chapter-probe-reader-pause").intercept(chain -> {
+            try {
+                clearReader(chain.getThisObject());
+            } catch (Throwable error) {
+                safeError("reader pause observation failed", error);
+            }
+            return chain.proceed();
+        });
+        return "Activity.onResume/onPause";
+    }
+
+    private static String installFontHooks(XposedModule module) throws Exception {
+        int assetHooks = 0;
+        for (Method method : Typeface.class.getDeclaredMethods()) {
+            Class<?>[] parameters = method.getParameterTypes();
+            if (!method.getName().equals("createFromAsset") || parameters.length < 2
+                    || !AssetManager.class.isAssignableFrom(parameters[0])
+                    || parameters[1] != String.class) {
+                continue;
+            }
+            module.hook(method).setId("blbhook-chapter-probe-font-asset-" + assetHooks).intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    Object path = chain.getArg(1);
+                    if (path instanceof String) {
+                        observeFont((String) path);
+                    }
+                } catch (Throwable error) {
+                    safeError("font asset observation failed", error);
+                }
+                return result;
+            });
+            assetHooks++;
+        }
+        Method build = Typeface.Builder.class.getDeclaredMethod("build");
+        module.hook(build).setId("blbhook-chapter-probe-font-builder").intercept(chain -> {
+            Object result = chain.proceed();
+            try {
+                observeFont("builder");
+            } catch (Throwable error) {
+                safeError("font builder observation failed", error);
+            }
+            return result;
+        });
+        return "createFromAsset=" + assetHooks + " Builder.build";
+    }
+
+    private static void observeFont(String asset) {
+        Activity reader = resumedReader.get();
+        if (reader == null || reader.isFinishing() || reader.isDestroyed()) {
+            return;
+        }
+        synchronized (FONT_LOCK) {
+            if (LOGGED_FONT_ASSETS.contains(asset) || LOGGED_FONT_ASSETS.size() >= MAX_FONT_ASSETS) {
+                return;
+            }
+            LOGGED_FONT_ASSETS.add(asset);
+        }
+        String safeAsset = asset.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
+        Log.i(TAG, "[FONT-PROBE] asset=" + safeAsset
+                + " stack=" + stackSummary(new Throwable().getStackTrace()));
+    }
+
+    public static String stackSummary(StackTraceElement[] frames) {
+        StringBuilder out = new StringBuilder();
+        int count = 0;
+        for (StackTraceElement frame : frames) {
+            String className = frame.getClassName();
+            if (className.startsWith("android.") || className.startsWith("io.local.blbhook.")) {
+                continue;
+            }
+            if (count > 0) {
+                out.append('|');
+            }
+            out.append(className).append('.').append(frame.getMethodName());
+            count++;
+            if (count == 6) {
+                break;
+            }
+        }
+        return out.toString();
     }
 
     private static void observeReader(Object self) {
@@ -346,9 +470,21 @@ public final class ChapterProbe {
         if (!isReaderActivity(activity.getClass().getName())) {
             return;
         }
+        resumedReader = new WeakReference<Activity>(activity);
         View decor = activity.getWindow().getDecorView();
         decor.postDelayed(() -> inspectReader(activity), 1500L);
         decor.postDelayed(() -> inspectReader(activity), 4000L);
+    }
+
+    private static void clearReader(Object self) {
+        if (!(self instanceof Activity)) {
+            return;
+        }
+        Activity activity = (Activity) self;
+        Activity reader = resumedReader.get();
+        if (reader == activity) {
+            resumedReader = new WeakReference<Activity>(null);
+        }
     }
 
     private static boolean isReaderActivity(String name) {
@@ -365,21 +501,19 @@ public final class ChapterProbe {
             View decor = activity.getWindow().getDecorView();
             ArrayDeque<ViewNode> queue = new ArrayDeque<ViewNode>();
             queue.add(new ViewNode(decor, 0));
-            TextView longestView = null;
-            String longestText = null;
+            Map<String, Integer> classCounts = new LinkedHashMap<String, Integer>();
+            List<TextLength> textLengths = new ArrayList<TextLength>();
             int visited = 0;
             while (!queue.isEmpty() && visited < MAX_VIEWS) {
                 ViewNode node = queue.removeFirst();
                 visited++;
                 View view = node.view;
-                if (view instanceof TextView && !(view instanceof EditText)) {
-                    TextView textView = (TextView) view;
-                    CharSequence chars = textView.getText();
-                    if (chars != null && chars.length() >= 300
-                            && (longestText == null || chars.length() > longestText.length())) {
-                        longestView = textView;
-                        longestText = chars.toString();
-                    }
+                String className = view.getClass().getName();
+                Integer count = classCounts.get(className);
+                classCounts.put(className, count == null ? 1 : count + 1);
+                if (view instanceof TextView) {
+                    CharSequence chars = ((TextView) view).getText();
+                    textLengths.add(new TextLength(className, chars == null ? 0 : chars.length()));
                 }
                 if (view instanceof ViewGroup && node.depth < MAX_VIEW_DEPTH) {
                     ViewGroup group = (ViewGroup) view;
@@ -391,27 +525,47 @@ public final class ChapterProbe {
                     }
                 }
             }
-            String activityName = activity.getClass().getName();
-            if (longestView == null) {
-                Log.i(TAG, "[READER-PROBE] activity=" + activityName
-                        + " qualifyingTextView=false visited=" + visited);
-                return;
+            Log.i(TAG, "[READER-PROBE] activity=" + activity.getClass().getName()
+                    + " visited=" + visited + " depthLimit=" + MAX_VIEW_DEPTH
+                    + " viewLimit=" + MAX_VIEWS + " truncated=" + !queue.isEmpty());
+
+            List<Map.Entry<String, Integer>> classes =
+                    new ArrayList<Map.Entry<String, Integer>>(classCounts.entrySet());
+            Collections.sort(classes, new Comparator<Map.Entry<String, Integer>>() {
+                @Override
+                public int compare(Map.Entry<String, Integer> left, Map.Entry<String, Integer> right) {
+                    int byCount = right.getValue().compareTo(left.getValue());
+                    return byCount != 0 ? byCount : left.getKey().compareTo(right.getKey());
+                }
+            });
+            StringBuilder census = new StringBuilder("[READER-PROBE] classCensus=[");
+            for (int i = 0; i < classes.size() && i < 25; i++) {
+                if (i > 0) {
+                    census.append(',');
+                }
+                Map.Entry<String, Integer> entry = classes.get(i);
+                census.append(entry.getKey()).append('=').append(entry.getValue());
             }
-            Typeface typeface = longestView.getTypeface();
-            StringBuilder out = new StringBuilder("[READER-PROBE] activity=")
-                    .append(activityName)
-                    .append(" view=").append(longestView.getClass().getName())
-                    .append(" textLen=").append(longestText.length())
-                    .append(' ').append(rangeHistogram(longestText))
-                    .append(" typeface=").append(typeface == null ? "null" : typeface.getClass().getName())
-                    .append(" style=").append(typeface == null ? -1 : typeface.getStyle())
-                    .append(" typefaceNull=").append(typeface == null)
-                    .append(" defaultRef=").append(typeface == Typeface.DEFAULT)
-                    .append(" defaultBoldRef=").append(typeface == Typeface.DEFAULT_BOLD)
-                    .append(" serifRef=").append(typeface == Typeface.SERIF)
-                    .append(" sansSerifRef=").append(typeface == Typeface.SANS_SERIF)
-                    .append(" monospaceRef=").append(typeface == Typeface.MONOSPACE);
-            Log.i(TAG, out.toString());
+            census.append(']');
+            Log.i(TAG, census.toString());
+
+            Collections.sort(textLengths, new Comparator<TextLength>() {
+                @Override
+                public int compare(TextLength left, TextLength right) {
+                    int byLength = Integer.compare(right.length, left.length);
+                    return byLength != 0 ? byLength : left.className.compareTo(right.className);
+                }
+            });
+            StringBuilder lengths = new StringBuilder("[READER-PROBE] textLengths=[");
+            for (int i = 0; i < textLengths.size() && i < 10; i++) {
+                if (i > 0) {
+                    lengths.append(',');
+                }
+                TextLength item = textLengths.get(i);
+                lengths.append(item.className).append(':').append(item.length);
+            }
+            lengths.append(']');
+            Log.i(TAG, lengths.toString());
         } catch (Throwable error) {
             safeError("reader view observation failed", error);
         }
@@ -455,9 +609,19 @@ public final class ChapterProbe {
                 + " cjkExtBPlus=" + cjkExtBPlus
                 + " privateUse=" + privateUse
                 + " otherNonAscii=" + otherNonAscii
+                + " asciiPm=" + perMille(ascii, total)
+                + " cjkUnifiedPm=" + perMille(cjkUnified, total)
+                + " cjkExtAPm=" + perMille(cjkExtA, total)
+                + " cjkExtBPlusPm=" + perMille(cjkExtBPlus, total)
+                + " privateUsePm=" + perMille(privateUse, total)
+                + " otherNonAsciiPm=" + perMille(otherNonAscii, total)
                 + " htmlImg=" + countOccurrences(text, "<img")
                 + " htmlP=" + countOccurrences(text, "<p")
                 + " distinctExtA=" + distinctExtA.size();
+    }
+
+    private static long perMille(long count, long total) {
+        return total == 0 ? 0 : (count * 1000L + total / 2L) / total;
     }
 
     private static int countOccurrences(String text, String needle) {
@@ -488,6 +652,16 @@ public final class ChapterProbe {
         ViewNode(View view, int depth) {
             this.view = view;
             this.depth = depth;
+        }
+    }
+
+    private static final class TextLength {
+        final String className;
+        final int length;
+
+        TextLength(String className, int length) {
+            this.className = className;
+            this.length = length;
         }
     }
 }

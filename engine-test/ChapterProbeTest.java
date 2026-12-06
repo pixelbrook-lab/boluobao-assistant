@@ -15,11 +15,51 @@ public final class ChapterProbeTest {
                 + new String(Character.toChars(0x1F600))
                 + "<img><p>";
         String expected = "total=20 ascii=10 cjkUnified=2 cjkExtA=3 cjkExtBPlus=1 "
-                + "privateUse=2 otherNonAscii=2 htmlImg=1 htmlP=1 distinctExtA=2";
+                + "privateUse=2 otherNonAscii=2 asciiPm=500 cjkUnifiedPm=100 cjkExtAPm=150 "
+                + "cjkExtBPlusPm=50 privateUsePm=100 otherNonAsciiPm=100 "
+                + "htmlImg=1 htmlP=1 distinctExtA=2";
         assertEquals(expected, ChapterProbe.rangeHistogram(sample));
         assertEquals("total=0 ascii=0 cjkUnified=0 cjkExtA=0 cjkExtBPlus=0 "
-                + "privateUse=0 otherNonAscii=0 htmlImg=0 htmlP=0 distinctExtA=0",
+                + "privateUse=0 otherNonAscii=0 asciiPm=0 cjkUnifiedPm=0 cjkExtAPm=0 "
+                + "cjkExtBPlusPm=0 privateUsePm=0 otherNonAsciiPm=0 htmlImg=0 htmlP=0 distinctExtA=0",
                 ChapterProbe.rangeHistogram(""));
+
+        List<String> chapter = ChapterProbe.chapterSchemaLines("{\"status\":200,\"data\":{"
+                + "\"content\":\"A\u3400\ue000<p>\",\"isContentEncrypted\":true,"
+                + "\"paragraphs\":[\"DO_NOT_LOG\",\"DO_NOT_LOG\"],\"title\":\"DO_NOT_LOG\","
+                + "\"chapId\":123456789,\"novelId\":234567890,\"volumeId\":345678901,"
+                + "\"other\":\"DO_NOT_LOG\",\"expand\":{\"content\":\"中\u3401<img>\","
+                + "\"isContentEncrypted\":false,\"paragraphs\":[\"DO_NOT_LOG\"]}}}");
+        String chapterJoined = String.join("\n", chapter);
+        assertContains(chapterJoined, "data.field key=content type=String");
+        assertContains(chapterJoined, "data.field key=expand type=LinkedHashMap");
+        assertContains(chapterJoined, "data.content.present=true data.content.type=String data.content.length=6");
+        assertContains(chapterJoined, "data.expand.content.present=true data.expand.content.type=String data.expand.content.length=7");
+        assertContains(chapterJoined, "data.isContentEncrypted.present=true data.isContentEncrypted.type=Boolean data.isContentEncrypted.value=true");
+        assertContains(chapterJoined, "data.expand.isContentEncrypted.present=true data.expand.isContentEncrypted.type=Boolean data.expand.isContentEncrypted.value=false");
+        assertContains(chapterJoined, "data.paragraphs.present=true data.paragraphs.type=ArrayList data.paragraphs.length=2");
+        assertContains(chapterJoined, "data.expand.paragraphs.present=true data.expand.paragraphs.type=ArrayList data.expand.paragraphs.length=1");
+        assertContains(chapterJoined, "data.title.present=true data.title.type=String data.title.length=10");
+        assertContains(chapterJoined, "data.chapId.present=true data.chapId.type=Long data.chapId.value=123…89");
+        assertContains(chapterJoined, "data.novelId.present=true data.novelId.type=Long data.novelId.value=234…90");
+        assertContains(chapterJoined, "data.volumeId.present=true data.volumeId.type=Long data.volumeId.value=345…01");
+        assertContains(chapterJoined, "source=data.content total=6 ascii=4 cjkUnified=0 cjkExtA=1 "
+                + "cjkExtBPlus=0 privateUse=1 otherNonAscii=0 asciiPm=667 cjkUnifiedPm=0 cjkExtAPm=167");
+        assertContains(chapterJoined, "source=data.expand.content total=7 ascii=5 cjkUnified=1 cjkExtA=1 "
+                + "cjkExtBPlus=0 privateUse=0 otherNonAscii=0 asciiPm=714 cjkUnifiedPm=143 cjkExtAPm=143");
+        assertContains(chapterJoined, "source=data.content+data.expand.content total=13 ascii=9 cjkUnified=1 cjkExtA=2 "
+                + "cjkExtBPlus=0 privateUse=1 otherNonAscii=0 asciiPm=692 cjkUnifiedPm=77 cjkExtAPm=154");
+        assertContains(chapterJoined, "htmlImg=1 htmlP=1 distinctExtA=2");
+        assertNotContains(chapterJoined, "DO_NOT_LOG");
+
+        StackTraceElement[] stack = new StackTraceElement[] {
+                new StackTraceElement("android.graphics.Typeface", "createFromAsset", null, -1),
+                new StackTraceElement("io.local.blbhook.probe.ChapterProbe", "hook", null, -1),
+                new StackTraceElement("com.sf.ui.novel.reader.ReaderActivity", "loadFont", null, -1),
+                new StackTraceElement("okhttp3.internal.Util", "ignore", null, -1)
+        };
+        assertEquals("com.sf.ui.novel.reader.ReaderActivity.loadFont|okhttp3.internal.Util.ignore",
+                ChapterProbe.stackSummary(stack));
 
         List<String> schema = ChapterProbe.shelfSchemaLines("{\"status\":200,\"msg\":\"DO_NOT_LOG\","
                 + "\"data\":{\"page\":1,\"list\":[{\"novelName\":\"DO_NOT_LOG\","
@@ -44,7 +84,7 @@ public final class ChapterProbeTest {
         String direct = String.join("\n", ChapterProbe.shelfSchemaLines("{\"data\":[{\"record\":\"r\"}]}"));
         assertContains(direct, "data.count=1");
         assertContains(direct, "data.first key=record type=String stringLength=1 raw=r");
-        System.out.println("PASS ChapterProbeTest: ranges, shelf schema, masking, safe raw fields, first-item bound");
+        System.out.println("PASS ChapterProbeTest: data schema, per-mille ranges, concatenation, font stack, shelf schema, masking");
     }
 
     private static void assertContains(String actual, String expected) {
