@@ -1050,49 +1050,80 @@ public final class ChapterProbe {
             }
             HOOKED_CANVAS_CLASSES.add(runtimeName);
         }
+        List<Class<?>> hookTypes = new ArrayList<Class<?>>();
+        hookTypes.add(runtimeType);
+        if (declaredDrawCount(runtimeType) == 0) {
+            Class<?> parent = runtimeType.getSuperclass();
+            while (parent != null && Canvas.class.isAssignableFrom(parent)) {
+                hookTypes.add(parent);
+                if (declaredDrawCount(parent) > 0) {
+                    break;
+                }
+                parent = parent.getSuperclass();
+            }
+        }
         int candidates = 0;
         int installed = 0;
         int failures = 0;
-        Method[] methods = runtimeType.getDeclaredMethods();
-        for (int index = 0; index < methods.length; index++) {
-            Method method = methods[index];
-            if (!isRuntimeDrawMethod(method.getName())) {
-                continue;
+        StringBuilder hierarchy = new StringBuilder();
+        for (Class<?> hookType : hookTypes) {
+            if (hierarchy.length() > 0) {
+                hierarchy.append('|');
             }
-            candidates++;
-            try {
-                final int methodIndex = index;
-                module.hook(method).setId("blbhook-chapter-probe5-runtime-"
-                        + runtimeName + '-' + methodIndex).intercept(chain -> {
-                    Object result = chain.proceed();
-                    try {
-                        Object[] args = new Object[method.getParameterTypes().length];
-                        for (int i = 0; i < args.length; i++) {
-                            args[i] = chain.getArg(i);
+            hierarchy.append(hookType.getName());
+            Method[] methods = hookType.getDeclaredMethods();
+            for (int index = 0; index < methods.length; index++) {
+                Method method = methods[index];
+                if (!isRuntimeDrawMethod(method.getName())) {
+                    continue;
+                }
+                candidates++;
+                try {
+                    final int methodIndex = index;
+                    module.hook(method).setId("blbhook-chapter-probe5-runtime-"
+                            + hookType.getName() + '-' + methodIndex).intercept(chain -> {
+                        Object result = chain.proceed();
+                        try {
+                            Object[] args = new Object[method.getParameterTypes().length];
+                            for (int i = 0; i < args.length; i++) {
+                                args[i] = chain.getArg(i);
+                            }
+                            observeRuntimeDraw(method, args);
+                        } catch (Throwable error) {
+                            safeError("runtime draw observation failed", error);
                         }
-                        observeRuntimeDraw(method, args);
-                    } catch (Throwable error) {
-                        safeError("runtime draw observation failed", error);
-                    }
-                    return result;
-                });
-                installed++;
-            } catch (Throwable error) {
-                failures++;
-                safeError("runtime draw hook install failed", error);
+                        return result;
+                    });
+                    installed++;
+                } catch (Throwable error) {
+                    failures++;
+                    safeError("runtime draw hook install failed", error);
+                }
             }
         }
         if (CANVAS_PROBE_LOGGED.compareAndSet(false, true)) {
             Log.i(TAG, "[CANVAS-PROBE] class=" + runtimeName
                     + " width=" + canvas.getWidth() + " height=" + canvas.getHeight()
                     + " hardware=" + canvas.isHardwareAccelerated()
+                    + " hierarchy=" + hierarchy
                     + " candidates=" + candidates + " hooks=" + installed
                     + " failures=" + failures);
         } else {
             Log.i(TAG, "[CANVAS-PROBE] additionalClass=" + runtimeName
+                    + " hierarchy=" + hierarchy
                     + " candidates=" + candidates + " hooks=" + installed
                     + " failures=" + failures);
         }
+    }
+
+    private static int declaredDrawCount(Class<?> type) {
+        int count = 0;
+        for (Method method : type.getDeclaredMethods()) {
+            if (isRuntimeDrawMethod(method.getName())) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static void observeRuntimeDraw(Method method, Object[] args) {
