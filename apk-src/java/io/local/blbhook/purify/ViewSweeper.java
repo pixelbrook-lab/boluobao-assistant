@@ -43,6 +43,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
+import io.local.blbhook.SigninService;
+import io.local.blbhook.ui.EntryAnchor;
 import io.local.blbhook.ui.NavBarOverlay;
 import io.local.blbhook.ui.NavBarSpec;
 import io.local.blbhook.ui.SettingsSheet;
@@ -3901,6 +3903,12 @@ public final class ViewSweeper {
             if (decor != null) {
                 NavBarOverlay.sync(activity, decor, cfg);
             }
+            EntryAnchor.attachLongPress(activity, new Runnable() {
+                @Override
+                public void run() {
+                    SettingsSheet.show(activity, SigninService.get());
+                }
+            });
         }
         return changedAttached;
     }
@@ -4027,8 +4035,7 @@ public final class ViewSweeper {
     }
 
     private static boolean isNight(Context ctx) {
-        int mode = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        return mode == Configuration.UI_MODE_NIGHT_YES;
+        return io.local.blbhook.ui.HostTheme.isNight(ctx);
     }
 
     private static final class HeaderBackdropDrawable extends GradientDrawable {
