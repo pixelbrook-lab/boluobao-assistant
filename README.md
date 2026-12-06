@@ -1,6 +1,6 @@
 # 菠萝包助手
 
-菠萝包助手（包名 `io.local.blbhook`）是菠萝包轻小说（`com.sfacg`）的本机 libxposed 增强模块。当前版本 `0.5.3`，面向中国版宿主 `5.2.96 (5296)`。
+菠萝包助手（包名 `io.local.blbhook`）是菠萝包轻小说（`com.sfacg`）的本机 libxposed 增强模块。当前版本 `0.6.0`，面向中国版宿主 `5.2.96 (5296)`。
 
 ## 功能
 
@@ -15,6 +15,13 @@
 - 设置面板主页面 →「阅读与备份」提供「导出书架清单（JSON）」与「导出书架清单（CSV）」；通过系统 SAF 文件选择器指定保存位置，支持取消与进度/结果显示。
 - 仅导出书架分组、书名、作者、分类标识、字数/连载状态、最后阅读章节 ID、未读章数和 UTC+8 最后阅读时间；不含账号 ID，不读取或导出任何章节正文。
 - JSON 为带缩进的 UTF-8；CSV 为带 BOM 的 UTF-8 并遵循 RFC 4180 引号规则，便于 Excel 打开。
+
+### 小说导出（TXT）
+- 打开书籍详情页，先打开任意阅读章节一次以启用本进程的缓存读取，再回到详情页长按底栏「下载」；也可在「阅读与备份」使用「小说导出（TXT）」入口（非详情页前台时会提示先打开详情页）。
+- 可按卷选择范围，通过系统 SAF 文件选择器指定保存位置；显示当前卷/章、已导出/已跳过进度、结果汇总，并在系统允许通知时显示独立导出通知。
+- **仅读取官方 App 已缓存（已下载）的章节**。未缓存、空内容或读取失败章节会跳过并在文末列出；不会为导出触发章节下载、购买、订阅、解锁、充值或 `/Chaps/` 请求。宿主进程重启后需重新打开一次阅读章节。
+- TXT 为 UTF-8 无 BOM，包含书名、作者、UTC+8 导出时间、来源、卷章正文与「未导出章节」清单；HTML-ish 缓存内容转换为纯文本，插图以 `[插图]` 表示。EPUB 暂未实现。
+- 正文只流式写入用户选择的 SAF 目标，不保留应用私有副本；取消或失败会清理本次未完成目标。
 
 ### 全页面界面净化与弹窗拦截（8 大分组 · 67 项独立开关）
 - **弹窗与开屏**：拦截启动/书库居中活动海报弹窗（`fragment_library_image_dialog` / `ivImageContent`+`imgClose`）、拦截国服第三方广告 SDK 插屏与 `SfHotLauncherActivity`（保留手动激励视频与合规页面）、拦截红包/卡牌/首充/会员/推送弹窗；全链路零闪烁自动跳过开屏广告（同时覆盖 `LauncherActivity` 与 `SplashSecondActivity`）；默认剥离每日签到弹窗（`layout_sign_dialog`）内的「看小视频再领代券」「编辑推荐」「开启连签21天挑战」推广块并保留清爽 7 日签到网格，另提供可选开关直接拦截每日签到弹窗；隐藏底部浮动推广条，可选拦截系统公告与主界面通用浮层。
@@ -34,11 +41,11 @@
 2. 长按主界面底栏「我的」打开菠萝包助手设置面板（如隐藏了底栏或「我的」标签，可长按书架顶部「书架」标题栏或「我的 → 设置」行打开）。
 3. 设置面板采用二级结构：主页面单屏显示「自动签到」、8 个净化分组、「阅读与备份」与「关于」，每行摘要显示当前状态或已启用数量。点按行进入详情，标题栏返回键或系统 BACK 返回主页面；在主页面按 BACK 关闭面板。
 4. 「自动签到」详情分为「状态」「自动」「后台定时签到」：可刷新状态、立即签到、开关后台定时签到、通过系统时间选择器调整每日时间、设置随机延迟/0–3 次失败重试、开启结果通知或点击「立即测试后台签到」。
-5. 每个净化分组详情保留全部单项开关及「本页全开 / 本页全关 / 恢复默认」（恢复前需确认）；「阅读与备份」用于导出 JSON/CSV 书架清单；「关于」可查看版本与隐私说明，或确认后恢复全部默认设置。
+5. 每个净化分组详情保留全部单项开关及「本页全开 / 本页全关 / 恢复默认」（恢复前需确认）；「阅读与备份」用于导出 JSON/CSV 书架清单与缓存小说 TXT；「关于」可查看版本与隐私说明，或确认后恢复全部默认设置。
 
 ## 隐私
 
-账号凭证、Cookie、签名和设备身份只在本机宿主进程内使用，不会上传到第三方服务。日志不会记录 Cookie、SFSecurity、Authorization、deviceToken、账号 ID 或接口响应正文。书架清单只写入用户通过系统选择器指定的位置，不含账号 ID 或章节正文。正式构建 `DEBUG_DEFAULT = false`，研究探针 `ChapterProbe.ENABLED = false`。
+账号凭证、Cookie、签名和设备身份只在本机宿主进程内使用，不会上传到第三方服务。日志不会记录 Cookie、SFSecurity、Authorization、deviceToken、账号 ID、接口响应正文或章节正文。书架清单只写入用户通过系统选择器指定的位置，不含账号 ID 或章节正文。小说正文仅从官方 App 本地缓存读取并流式写入用户选择的 SAF 位置，不上传、不保留应用私有副本；日志中的内容格式诊断仅包含标签名计数。正式构建 `DEBUG_DEFAULT = false`，研究探针 `ChapterProbe.ENABLED = false`。
 
 ## 编译
 
@@ -46,12 +53,12 @@
 python D:\ChatGPT\codex\2026-09-21\ban\blbhook\build.py
 ```
 
-产物：`dist/blbhook-v0.5.3.apk`。
+产物：`dist/blbhook-v0.6.0.apk`。
 
 ## 安装与启用
 
 ```bash
-adb install -r dist\blbhook-v0.5.3.apk
+adb install -r dist\blbhook-v0.6.0.apk
 adb shell su -c "/data/adb/modules/zygisk_vector/cli modules enable io.local.blbhook"
 adb shell su -c "/data/adb/modules/zygisk_vector/cli scope add io.local.blbhook com.sfacg/0"
 ```
@@ -65,6 +72,7 @@ adb shell su -c "/data/adb/modules/zygisk_vector/cli scope add io.local.blbhook 
 | `apk-src/java/io/local/blbhook/BgSigninWorker.java` | 宿主内静默后台定时签到调度（JobScheduler + AlarmManager） |
 | `apk-src/java/io/local/blbhook/SigninService.java` | 自动签到、状态持久化、通知及 UI 桥接 |
 | `apk-src/java/io/local/blbhook/ShelfExportService.java` | SAF 书架导出任务、节流、取消、进度与文件写入 |
+| `apk-src/java/io/local/blbhook/export/` | 小说缓存 DAO、详情页入口、目录解析、TXT 任务、SAF、通知与导出 Sheet |
 | `apk-src/java/io/local/blbhook/purify/` | 净化规则目录、配置、布局追踪、弹窗/开屏/引导拦截与可逆视图清理器 |
 | `apk-src/java/io/local/blbhook/sfacg/` | 签到引擎、定时调度算法、书架合并/JSON/CSV、JSON、传输与备用客户端 |
 | `apk-src/java/io/local/blbhook/ui/` | 宿主主题、长按入口（含备用入口）和二级导航设置面板 |
