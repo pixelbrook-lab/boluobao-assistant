@@ -12,6 +12,7 @@ public final class PurifySpecTest {
         testCatalogIntegrity();
         testConfigStore();
         testActivityClassifier();
+        testLibraryPagerPolicy();
         System.out.println("PurifySpecTest PASS (" + PurifySpec.groups().size()
                 + " groups, " + PurifySpec.rules().size() + " rules)");
     }
@@ -212,6 +213,42 @@ public final class PurifySpecTest {
             assertTrue(PurifySpec.classifyActivity(cls) == PurifySpec.ActivityBlockKind.NONE,
                     "MUST NOT block " + cls);
         }
+    }
+
+    private static void testLibraryPagerPolicy() {
+        // 1. No hidden tabs -> stock behavior
+        boolean[] allVisible = new boolean[] {false, false, false, false};
+        assertTrue(!PurifySpec.hasHiddenPagerTab(allVisible), "no hidden tab");
+        assertTrue(!PurifySpec.isHorizontalDragBlocked(allVisible, 0, -40f), "all visible left drag ok");
+        assertTrue(!PurifySpec.isHorizontalDragBlocked(allVisible, 1, 40f), "all visible right drag ok");
+        assertTrue(PurifySpec.resolveVisiblePagerTarget(allVisible, 0, 2) == 2, "all visible target ok");
+
+        // 2. Only 轻小说 [0] visible; 漫画/有声/短篇 [1,2,3] hidden -> block horizontal drags BOTH ways
+        boolean[] onlyNovel = new boolean[] {false, true, true, true};
+        assertTrue(PurifySpec.hasHiddenPagerTab(onlyNovel), "has hidden");
+        assertTrue(PurifySpec.countVisiblePagerTabs(onlyNovel) == 1, "only 1 visible");
+        assertTrue(PurifySpec.isHorizontalDragBlocked(onlyNovel, 0, -25f), "single tab blocks swipe left");
+        assertTrue(PurifySpec.isHorizontalDragBlocked(onlyNovel, 0, 25f), "single tab blocks swipe right");
+        assertTrue(PurifySpec.resolveVisiblePagerTarget(onlyNovel, 0, 1) == 0, "clamps hidden 1 to cur 0");
+        assertTrue(PurifySpec.resolveVisiblePagerTarget(onlyNovel, 2, 3) == 0, "clamps hidden 3 & hidden cur 2 to 0");
+
+        // 3. 轻小说 [0] and 漫画 [1] visible; 有声/短篇 [2,3] hidden
+        boolean[] novelAndComic = new boolean[] {false, false, true, true};
+        assertTrue(PurifySpec.countVisiblePagerTabs(novelAndComic) == 2, "2 visible");
+        assertTrue(!PurifySpec.isHorizontalDragBlocked(novelAndComic, 0, -30f), "0 -> 1 swipe left allowed");
+        assertTrue(!PurifySpec.isHorizontalDragBlocked(novelAndComic, 0, 30f), "0 left-edge overscroll allowed");
+        assertTrue(!PurifySpec.isHorizontalDragBlocked(novelAndComic, 1, 30f), "1 -> 0 swipe right allowed");
+        assertTrue(PurifySpec.isHorizontalDragBlocked(novelAndComic, 1, -30f), "1 -> 2 hidden MUST block");
+        assertTrue(PurifySpec.resolveVisiblePagerTarget(novelAndComic, 1, 2) == 1, "hidden 2 keeps valid cur 1");
+        assertTrue(PurifySpec.resolveVisiblePagerTarget(novelAndComic, 0, 1) == 1, "visible 1 allowed");
+
+        // 4. Non-adjacent visible [0] and [2], [1] hidden -> smooth scroll suppressed to skip flashing [1]
+        boolean[] gapHidden = new boolean[] {false, true, false, true};
+        assertTrue(PurifySpec.isHorizontalDragBlocked(gapHidden, 0, -20f), "0 -> hidden 1 blocked");
+        assertTrue(PurifySpec.isHorizontalDragBlocked(gapHidden, 2, 20f), "2 -> hidden 1 blocked");
+        assertTrue(PurifySpec.isHorizontalDragBlocked(gapHidden, 2, -20f), "2 -> hidden 3 blocked");
+        assertTrue(PurifySpec.shouldSuppressSmoothScroll(gapHidden, 0, 2), "0 -> 2 skips smooth animation");
+        assertTrue(!PurifySpec.shouldSuppressSmoothScroll(novelAndComic, 0, 1), "0 -> 1 smooth ok");
     }
 
     private static void assertTrue(boolean cond, String msg) {

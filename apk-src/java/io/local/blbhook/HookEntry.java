@@ -148,6 +148,7 @@ public final class HookEntry extends XposedModule {
         NovelExportService.get().initialize(app);
         ShelfExportService.get().initialize(app);
         installHostActivityResultHook(app.getClassLoader());
+        ViewSweeper.get().installClassLoaderHooks(this, app.getClassLoader());
         if (ChapterProbe.ENABLED) {
             ChapterProbe.install(this, app);
         }

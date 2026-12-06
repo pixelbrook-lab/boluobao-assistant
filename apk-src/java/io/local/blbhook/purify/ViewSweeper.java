@@ -12,7 +12,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
@@ -32,6 +34,7 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import io.local.blbhook.ui.NavBarOverlay;
 import io.local.blbhook.ui.NavBarSpec;
@@ -285,13 +288,31 @@ public final class ViewSweeper {
         }
     }
 
+    private static final class PagerTouchState {
+        static final int MODE_NONE = 0;
+        static final int MODE_PASS = 1;
+        static final int MODE_BLOCKED = 2;
+
+        float downX;
+        float downY;
+        int mode;
+        final int touchSlop;
+
+        PagerTouchState(int touchSlop) {
+            this.touchSlop = touchSlop;
+        }
+    }
+
     private static final ViewSweeper INSTANCE = new ViewSweeper();
+    private static final Object TOUCH_PASSTHROUGH = new Object();
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final WeakHashMap<View, SavedState> savedStates = new WeakHashMap<View, SavedState>();
     private final WeakHashMap<View, String> hiddenRuleKeys = new WeakHashMap<View, String>();
     private final WeakHashMap<View, HideEntry> inflatedHidden = new WeakHashMap<View, HideEntry>();
     private final WeakHashMap<View, HideEntry> guardedViews = new WeakHashMap<View, HideEntry>();
+    private final WeakHashMap<View, boolean[]> libraryPagerPolicies = new WeakHashMap<View, boolean[]>();
+    private final WeakHashMap<View, PagerTouchState> pagerTouchStates = new WeakHashMap<View, PagerTouchState>();
     private final WeakHashMap<Activity, Set<View>> touchedByActivity = new WeakHashMap<Activity, Set<View>>();
     private final WeakHashMap<Activity, IdentityHashMap<View, HideEntry>> activeHides =
             new WeakHashMap<Activity, IdentityHashMap<View, HideEntry>>();
@@ -323,9 +344,14 @@ public final class ViewSweeper {
     private final WeakHashMap<Activity, Runnable> pendingDebounced = new WeakHashMap<Activity, Runnable>();
 
     private final AtomicBoolean hooksInstalled = new AtomicBoolean(false);
+    private final AtomicBoolean classLoaderHooked = new AtomicBoolean(false);
     private volatile boolean hasGuardedViews = false;
+    private volatile boolean hasLibraryPagerPolicies = false;
+    private volatile Method vpGetCurrentItemMethod;
+    private volatile Method vpSetCurrentItem2Method;
     private boolean anyUnassignedInflatePending = false;
     private boolean internalMutation = false;
+    private boolean internalPagerWrite = false;
     private boolean insideSweep = false;
 
     private volatile WeakReference<Activity> activeActivityRef = new WeakReference<Activity>(null);
@@ -455,6 +481,265 @@ public final class ViewSweeper {
         } catch (Throwable error) {
             Log.w(TAG, "Failed to hook ViewGroup.addView: " + error.getClass().getSimpleName());
         }
+    }
+
+    public void installClassLoaderHooks(XposedModule module, ClassLoader loader) {
+        if (module == null || loader == null || !classLoaderHooked.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            Class<?> vpClass = Class.forName("androidx.viewpager.widget.ViewPager", false, loader);
+            vpGetCurrentItemMethod = vpClass.getMethod("getCurrentItem");
+            vpSetCurrentItem2Method = vpClass.getMethod("setCurrentItem", int.class, boolean.class);
+
+            Method onIntercept = vpClass.getDeclaredMethod("onInterceptTouchEvent", MotionEvent.class);
+            module.hook(onIntercept).setId("blbhook-sweeper-vp-intercept").intercept(chain -> {
+                Object handled = handleLibraryPagerTouch(chain, true);
+                return handled != TOUCH_PASSTHROUGH ? handled : chain.proceed();
+            });
+
+            Method onTouch = vpClass.getDeclaredMethod("onTouchEvent", MotionEvent.class);
+            module.hook(onTouch).setId("blbhook-sweeper-vp-touch").intercept(chain -> {
+                Object handled = handleLibraryPagerTouch(chain, false);
+                return handled != TOUCH_PASSTHROUGH ? handled : chain.proceed();
+            });
+
+            try {
+                Method setCur1 = vpClass.getDeclaredMethod("setCurrentItem", int.class);
+                module.hook(setCur1).setId("blbhook-sweeper-vp-setcur1").intercept(chain ->
+                        handleLibraryPagerSetCurrentItem(chain, false));
+            } catch (NoSuchMethodException ignored) {
+            }
+            try {
+                Method setCur2 = vpClass.getDeclaredMethod("setCurrentItem", int.class, boolean.class);
+                module.hook(setCur2).setId("blbhook-sweeper-vp-setcur2").intercept(chain ->
+                        handleLibraryPagerSetCurrentItem(chain, true));
+            } catch (NoSuchMethodException ignored) {
+            }
+            try {
+                Method setInternal = vpClass.getDeclaredMethod(
+                        "setCurrentItemInternal", int.class, boolean.class, boolean.class, int.class);
+                module.hook(setInternal).setId("blbhook-sweeper-vp-setinternal").intercept(chain ->
+                        handleLibraryPagerSetCurrentItem(chain, true));
+            } catch (NoSuchMethodException ignored) {
+            }
+        } catch (Throwable error) {
+            classLoaderHooked.set(false);
+            Log.w(TAG, "Failed to hook ViewPager: " + error.getClass().getSimpleName());
+        }
+    }
+
+    private Object handleLibraryPagerTouch(XposedInterface.Chain chain, boolean interceptPhase) {
+        if (!hasLibraryPagerPolicies || Looper.myLooper() != Looper.getMainLooper()) {
+            return TOUCH_PASSTHROUGH;
+        }
+        Object self = chain.getThisObject();
+        if (!(self instanceof View)) {
+            return TOUCH_PASSTHROUGH;
+        }
+        View vp = (View) self;
+        boolean[] hiddenByPos = libraryPagerPolicies.get(vp);
+        if (hiddenByPos == null || !PurifySpec.hasHiddenPagerTab(hiddenByPos)) {
+            return TOUCH_PASSTHROUGH;
+        }
+        Object arg0 = chain.getArg(0);
+        if (!(arg0 instanceof MotionEvent)) {
+            return TOUCH_PASSTHROUGH;
+        }
+        MotionEvent ev = (MotionEvent) arg0;
+        PagerTouchState st = pagerTouchStates.get(vp);
+        if (st == null) {
+            st = new PagerTouchState(ViewConfiguration.get(vp.getContext()).getScaledTouchSlop());
+            pagerTouchStates.put(vp, st);
+        }
+
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            st.downX = ev.getX();
+            st.downY = ev.getY();
+            st.mode = PagerTouchState.MODE_NONE;
+            return TOUCH_PASSTHROUGH;
+        }
+        if (action == MotionEvent.ACTION_CANCEL) {
+            st.mode = PagerTouchState.MODE_NONE;
+            return TOUCH_PASSTHROUGH;
+        }
+        if (action == MotionEvent.ACTION_UP) {
+            boolean wasBlocked = (st.mode == PagerTouchState.MODE_BLOCKED);
+            st.mode = PagerTouchState.MODE_NONE;
+            if (wasBlocked) {
+                if (!interceptPhase) {
+                    deliverCancelledPagerEvent(chain, ev);
+                }
+                return Boolean.TRUE;
+            }
+            return TOUCH_PASSTHROUGH;
+        }
+        if (action != MotionEvent.ACTION_MOVE) {
+            return TOUCH_PASSTHROUGH;
+        }
+        if (st.mode == PagerTouchState.MODE_PASS) {
+            return TOUCH_PASSTHROUGH;
+        }
+        if (st.mode == PagerTouchState.MODE_BLOCKED) {
+            return Boolean.TRUE;
+        }
+
+        float dx = ev.getX() - st.downX;
+        float dy = ev.getY() - st.downY;
+        float absDx = Math.abs(dx);
+        float absDy = Math.abs(dy);
+        float lockSlop = Math.max(4f, st.touchSlop * 0.45f);
+
+        if (absDy > st.touchSlop && absDy >= absDx) {
+            st.mode = PagerTouchState.MODE_PASS;
+            return TOUCH_PASSTHROUGH;
+        }
+        if (absDx > lockSlop && absDx > absDy * 1.1f) {
+            if (canDescendantScrollHorizontally(vp, vp, (int) -dx, ev.getX(), ev.getY())) {
+                st.mode = PagerTouchState.MODE_PASS;
+                return TOUCH_PASSTHROUGH;
+            }
+            int cur = invokeGetCurrentItem(vp);
+            if (PurifySpec.isHorizontalDragBlocked(hiddenByPos, cur, dx)) {
+                st.mode = PagerTouchState.MODE_BLOCKED;
+                deliverCancelledPagerEvent(chain, ev);
+                return Boolean.TRUE;
+            }
+            st.mode = PagerTouchState.MODE_PASS;
+        }
+        return TOUCH_PASSTHROUGH;
+    }
+
+    private static void deliverCancelledPagerEvent(XposedInterface.Chain chain, MotionEvent src) {
+        MotionEvent cancel = MotionEvent.obtain(src);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        try {
+            chain.proceed(new Object[] {cancel});
+        } catch (Throwable ignored) {
+        } finally {
+            cancel.recycle();
+        }
+    }
+
+    private Object handleLibraryPagerSetCurrentItem(XposedInterface.Chain chain, boolean hasSmoothArg)
+            throws Throwable {
+        if (!hasLibraryPagerPolicies || internalPagerWrite
+                || Looper.myLooper() != Looper.getMainLooper()) {
+            return chain.proceed();
+        }
+        Object self = chain.getThisObject();
+        if (!(self instanceof View)) {
+            return chain.proceed();
+        }
+        View vp = (View) self;
+        boolean[] hiddenByPos = libraryPagerPolicies.get(vp);
+        if (hiddenByPos == null || !PurifySpec.hasHiddenPagerTab(hiddenByPos)) {
+            return chain.proceed();
+        }
+        Object arg0 = chain.getArg(0);
+        if (!(arg0 instanceof Integer)) {
+            return chain.proceed();
+        }
+        int requested = ((Integer) arg0).intValue();
+        int cur = invokeGetCurrentItem(vp);
+        int safeTarget = PurifySpec.resolveVisiblePagerTarget(hiddenByPos, cur, requested);
+        if (safeTarget != requested) {
+            Object[] args = chain.getArgs().toArray();
+            args[0] = Integer.valueOf(safeTarget);
+            if (hasSmoothArg && args.length >= 2) {
+                args[1] = Boolean.FALSE;
+            }
+            return chain.proceed(args);
+        }
+        if (hasSmoothArg && Boolean.TRUE.equals(chain.getArg(1))
+                && PurifySpec.shouldSuppressSmoothScroll(hiddenByPos, cur, safeTarget)) {
+            Object[] args = chain.getArgs().toArray();
+            args[1] = Boolean.FALSE;
+            return chain.proceed(args);
+        }
+        return chain.proceed();
+    }
+
+    private boolean enforceLibraryPager(Activity host) {
+        if (!hasLibraryPagerPolicies || libraryPagerPolicies.isEmpty()) {
+            return false;
+        }
+        Window w = host.getWindow();
+        View decor = w != null ? w.getDecorView() : null;
+        if (decor == null) {
+            return false;
+        }
+        boolean changed = false;
+        for (Map.Entry<View, boolean[]> entry : libraryPagerPolicies.entrySet()) {
+            View vp = entry.getKey();
+            boolean[] hiddenByPos = entry.getValue();
+            if (vp == null || hiddenByPos == null || !vp.isAttachedToWindow()
+                    || vp.getRootView() != decor || !vp.isShown()) {
+                continue;
+            }
+            int cur = invokeGetCurrentItem(vp);
+            if (cur >= 0 && cur < hiddenByPos.length && hiddenByPos[cur]) {
+                int first = PurifySpec.firstVisiblePagerIndex(hiddenByPos);
+                if (first >= 0 && first != cur) {
+                    setCurrentItemImmediate(vp, first);
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
+    private int invokeGetCurrentItem(View vp) {
+        Method m = vpGetCurrentItemMethod;
+        if (vp == null || m == null) {
+            return 0;
+        }
+        try {
+            Object res = m.invoke(vp);
+            return res instanceof Integer ? ((Integer) res).intValue() : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private void setCurrentItemImmediate(View vp, int item) {
+        Method m = vpSetCurrentItem2Method;
+        if (vp == null || m == null) {
+            return;
+        }
+        boolean prev = internalPagerWrite;
+        internalPagerWrite = true;
+        try {
+            m.invoke(vp, Integer.valueOf(item), Boolean.FALSE);
+        } catch (Throwable ignored) {
+        } finally {
+            internalPagerWrite = prev;
+        }
+    }
+
+    private static boolean canDescendantScrollHorizontally(View root, View v, int dx, float x, float y) {
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            int sx = v.getScrollX();
+            int sy = v.getScrollY();
+            for (int i = g.getChildCount() - 1; i >= 0; i--) {
+                View child = g.getChildAt(i);
+                if (child == null || child.getVisibility() != View.VISIBLE) {
+                    continue;
+                }
+                float localX = x + sx;
+                float localY = y + sy;
+                if (localX >= child.getLeft() && localX < child.getRight()
+                        && localY >= child.getTop() && localY < child.getBottom()) {
+                    if (canDescendantScrollHorizontally(root, child, dx,
+                            localX - child.getLeft(), localY - child.getTop())) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return v != root && v.canScrollHorizontally(dx);
     }
 
     public void onActivityCreated(final Activity activity) {
@@ -959,6 +1244,7 @@ public final class ViewSweeper {
                     changed |= enforceInflatedHides(host, decor, PurifyConfig.shared());
                     changed |= enforceActiveHides(host);
                     changed |= enforceTrackedRecyclers(host);
+                    changed |= enforceLibraryPager(host);
                     enforceActiveHeaderSpacers(host);
                     enforceActiveHeightOverrides(host);
                     enforceActiveHeaderElevations(host);
@@ -1673,7 +1959,10 @@ public final class ViewSweeper {
         try {
             Plan plan = new Plan();
             PurifyConfig cfg = PurifyConfig.shared();
-            if (cfg.isMasterEnabled()) {
+            if (!cfg.isMasterEnabled()) {
+                libraryPagerPolicies.clear();
+                hasLibraryPagerPolicies = false;
+            } else {
                 String name = activity.getClass().getName();
                 if (ACT_MAIN.equals(name) || ACT_MAIN_DY.equals(name)) {
                     planMainActivity(activity, decor, cfg, plan);
@@ -1854,7 +2143,8 @@ public final class ViewSweeper {
 
         boolean effectiveHideTabs = hideTabsAll;
         View tlTab = HostIds.find(libRoot, ctx, "tl_tab");
-        if (!hideTabsAll && tlTab instanceof ViewGroup
+        View vpContent = HostIds.find(libRoot, ctx, "vp_content");
+        if (tlTab instanceof ViewGroup
                 && (hideTabNovel || hideTabComic || hideTabAudio || hideTabShort)) {
             ViewGroup tabGroup = (ViewGroup) tlTab;
             if (tabGroup.getChildCount() > 0 && tabGroup.getChildAt(0) instanceof ViewGroup) {
@@ -1863,6 +2153,8 @@ public final class ViewSweeper {
                 int hiddenTabs = 0;
                 boolean selectedWasHidden = false;
                 View firstVisibleTab = null;
+                int firstVisiblePos = -1;
+                boolean[] hiddenByPos = new boolean[totalTabs];
                 for (int i = 0; i < totalTabs; i++) {
                     View tabView = strip.getChildAt(i);
                     if (tabView == null) {
@@ -1874,21 +2166,43 @@ public final class ViewSweeper {
                             || ("有声".equals(label) && hideTabAudio)
                             || ("短篇".equals(label) && hideTabShort);
                     if (shouldHide) {
-                        plan.hide(tabView, Mode.GONE);
+                        hiddenByPos[i] = true;
+                        if (!hideTabsAll) {
+                            plan.hide(tabView, Mode.GONE);
+                        }
                         hiddenTabs++;
                         if (tabView.isSelected()) {
                             selectedWasHidden = true;
                         }
                     } else if (firstVisibleTab == null) {
                         firstVisibleTab = tabView;
+                        firstVisiblePos = i;
                     }
                 }
-                if (totalTabs > 0 && hiddenTabs >= totalTabs) {
+                if (vpContent != null && PurifySpec.hasHiddenPagerTab(hiddenByPos)) {
+                    libraryPagerPolicies.put(vpContent, hiddenByPos);
+                    hasLibraryPagerPolicies = true;
+                    int curItem = invokeGetCurrentItem(vpContent);
+                    if (curItem >= 0 && curItem < hiddenByPos.length
+                            && hiddenByPos[curItem] && firstVisiblePos >= 0) {
+                        setCurrentItemImmediate(vpContent, firstVisiblePos);
+                    }
+                } else if (vpContent != null) {
+                    libraryPagerPolicies.remove(vpContent);
+                    hasLibraryPagerPolicies = !libraryPagerPolicies.isEmpty();
+                }
+                if (!hideTabsAll && totalTabs > 0 && hiddenTabs >= totalTabs) {
                     effectiveHideTabs = true;
-                } else if (selectedWasHidden && firstVisibleTab != null) {
+                } else if (!hideTabsAll && selectedWasHidden && firstVisibleTab != null) {
                     scheduleSafeTabSwitch(tlTab, firstVisibleTab);
                 }
+            } else if (vpContent != null) {
+                libraryPagerPolicies.remove(vpContent);
+                hasLibraryPagerPolicies = !libraryPagerPolicies.isEmpty();
             }
+        } else if (vpContent != null) {
+            libraryPagerPolicies.remove(vpContent);
+            hasLibraryPagerPolicies = !libraryPagerPolicies.isEmpty();
         }
 
         final boolean hideAllTop = effectiveHideTabs && hideDianya && hideSearch && hideHistory;

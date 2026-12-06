@@ -573,4 +573,112 @@ public final class PurifySpec {
         }
         return ActivityBlockKind.NONE;
     }
+
+    public static boolean hasHiddenPagerTab(boolean[] hiddenByPos) {
+        if (hiddenByPos == null) {
+            return false;
+        }
+        for (int i = 0; i < hiddenByPos.length; i++) {
+            if (hiddenByPos[i]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static int countVisiblePagerTabs(boolean[] hiddenByPos) {
+        if (hiddenByPos == null) {
+            return 0;
+        }
+        int visible = 0;
+        for (int i = 0; i < hiddenByPos.length; i++) {
+            if (!hiddenByPos[i]) {
+                visible++;
+            }
+        }
+        return visible;
+    }
+
+    public static int firstVisiblePagerIndex(boolean[] hiddenByPos) {
+        if (hiddenByPos == null) {
+            return -1;
+        }
+        for (int i = 0; i < hiddenByPos.length; i++) {
+            if (!hiddenByPos[i]) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Returns true when a ViewPager drag delta {@code dx} ({@code ev.getX() - downX}) from
+     * {@code currentPos} would scroll into a hidden tab position (or move at all when at most 1
+     * visible tab exists).
+     */
+    public static boolean isHorizontalDragBlocked(boolean[] hiddenByPos, int currentPos, float dx) {
+        if (hiddenByPos == null || hiddenByPos.length == 0 || !hasHiddenPagerTab(hiddenByPos)) {
+            return false;
+        }
+        if (countVisiblePagerTabs(hiddenByPos) <= 1) {
+            return true;
+        }
+        if (dx > -0.001f && dx < 0.001f) {
+            return false;
+        }
+        int step = (dx < 0f) ? 1 : -1;
+        int neighbor = currentPos + step;
+        if (neighbor < 0 || neighbor >= hiddenByPos.length) {
+            return currentPos >= 0 && currentPos < hiddenByPos.length && hiddenByPos[currentPos];
+        }
+        return hiddenByPos[neighbor];
+    }
+
+    /**
+     * Clamps a programmatic {@code setCurrentItem(requestedPos)} target to a visible tab position:
+     * keeps {@code currentPos} when already visible and {@code requestedPos} is hidden, otherwise
+     * picks the nearest visible neighbor / first visible tab.
+     */
+    public static int resolveVisiblePagerTarget(boolean[] hiddenByPos, int currentPos, int requestedPos) {
+        if (hiddenByPos == null || hiddenByPos.length == 0) {
+            return requestedPos;
+        }
+        if (requestedPos >= 0 && requestedPos < hiddenByPos.length && !hiddenByPos[requestedPos]) {
+            return requestedPos;
+        }
+        if (currentPos >= 0 && currentPos < hiddenByPos.length && !hiddenByPos[currentPos]) {
+            return currentPos;
+        }
+        int clamped = Math.max(0, Math.min(requestedPos, hiddenByPos.length - 1));
+        for (int d = 1; d < hiddenByPos.length; d++) {
+            int right = clamped + d;
+            if (right < hiddenByPos.length && !hiddenByPos[right]) {
+                return right;
+            }
+            int left = clamped - d;
+            if (left >= 0 && !hiddenByPos[left]) {
+                return left;
+            }
+        }
+        int first = firstVisiblePagerIndex(hiddenByPos);
+        return first >= 0 ? first : requestedPos;
+    }
+
+    /**
+     * Suppresses animated ViewPager scrolling between visible tabs whenever a hidden intermediate
+     * page lies in between, preventing mid-scroll flashes of hidden pages.
+     */
+    public static boolean shouldSuppressSmoothScroll(boolean[] hiddenByPos, int fromPos, int toPos) {
+        if (hiddenByPos == null || hiddenByPos.length == 0 || fromPos == toPos) {
+            return false;
+        }
+        int lo = Math.max(0, Math.min(fromPos, toPos));
+        int hi = Math.min(hiddenByPos.length - 1, Math.max(fromPos, toPos));
+        for (int i = lo + 1; i < hi; i++) {
+            if (hiddenByPos[i]) {
+                return true;
+            }
+        }
+        return false;
+    }
 }

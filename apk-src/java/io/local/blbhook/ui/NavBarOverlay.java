@@ -1,15 +1,26 @@
 package io.local.blbhook.ui;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
 import android.graphics.Insets;
+import android.graphics.LinearGradient;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.RadialGradient;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
@@ -22,6 +33,7 @@ import android.view.ViewOutlineProvider;
 import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.AbsListView;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -41,13 +53,22 @@ import io.local.blbhook.purify.HostIds;
 import io.local.blbhook.purify.PurifyConfig;
 
 /**
- * Floating translucent capsule bottom navigation bar synced with the host {@code MainActivity}.
- * Shown only when {@code nav_beautify} is active; detaching restores all host paddings cleanly.
+ * Compact, centered "liquid glass" floating capsule bottom navigation bar synced with the host
+ * {@code MainActivity}. Zero live blur or idle animations: static layered specular drawables +
+ * lightweight translation/stretch lens animation only on tab switch.
  */
 public final class NavBarOverlay {
+    public static final float CAPSULE_HEIGHT_DP = 60f;
+    public static final float CAPSULE_H_PAD_DP = 10f;
+    public static final float ITEM_WIDTH_DP = 60f;
+    public static final float ITEM_GAP_DP = 8f;
+    public static final float LENS_SIZE_DP = 40f;
+    public static final float BOTTOM_OFFSET_DP = 10f;
+
     private static final int MAX_DEPTH = 24;
     private static final int MAX_NODES = 8000;
     private static final long THROTTLE_MS = 160L;
+    private static final long LENS_ANIM_MS = 190L;
 
     private static final WeakHashMap<Activity, NavBarOverlay> INSTANCES =
             new WeakHashMap<Activity, NavBarOverlay>();
@@ -89,15 +110,17 @@ public final class NavBarOverlay {
     private final int[] tmpLocA = new int[2];
     private final int[] tmpLocB = new int[2];
 
-    private LinearLayout capsuleView;
+    private FrameLayout capsuleView;
+    private View lensView;
+    private ValueAnimator lensAnimator;
     private ViewGroup anchorParent;
     private View.OnLayoutChangeListener parentLayoutListener;
     private String tabsSignature = "";
     private boolean lastNight;
     private HostTheme theme;
     private NavBarSpec.TabId selectedTab = NavBarSpec.TabId.SHELF;
+    private int lastLensIndex = -1;
     private long lastSyncUptimeMs;
-    private int lastAppliedBottomPad;
 
     private NavBarOverlay(Activity activity) {
         this.activityRef = new WeakReference<Activity>(activity);
@@ -177,6 +200,7 @@ public final class NavBarOverlay {
             this.lastNight = currentTheme.night;
             this.tabsSignature = nextSig;
             this.anchorParent = targetParent;
+            this.lastLensIndex = -1;
             buildCapsule(activity, decor, targetParent, tabs);
         }
         refreshState(activity, decor);
@@ -190,55 +214,60 @@ public final class NavBarOverlay {
         if (resolved != selectedTab) {
             selectedTab = resolved;
         }
-        updateSlotSelectionUi();
+        updateSlotSelectionUi(true);
 
         int bottomInset = computeUnconsumedBottomInset(decor, anchorParent);
-        int marginBottom = bottomInset + theme.dp(10);
-        int barHeight = theme.dp(62);
+        int marginBottom = bottomInset + theme.dp(BOTTOM_OFFSET_DP);
+        int barHeight = theme.dp(CAPSULE_HEIGHT_DP);
         updateCapsuleBottomMargin(marginBottom);
 
-        int desiredContentPad = marginBottom + barHeight + theme.dp(8);
+        int desiredContentPad = marginBottom + barHeight + theme.dp(10);
         View flContent = HostIds.find(decor, activity, "flContentContainer");
         if (flContent != null) {
             applyContentBottomPadding(flContent, desiredContentPad);
-        }
-        if (SettingsSheet.isShowing(activity)) {
-            View content = activity.findViewById(android.R.id.content);
-            if (content == anchorParent) {
-                // Keep full-screen settings panel above capsule when fallback parent is used
-                capsuleView.setElevation(theme.dp(10));
-            }
         }
     }
 
     private void buildCapsule(final Activity activity, final View decor,
                               ViewGroup parent, List<NavBarSpec.TabItem> tabs) {
-        int horizMargin = theme.dp(12);
-        int barHeight = theme.dp(62);
-        final float radius = theme.dp(31);
+        int horizPad = theme.dp(CAPSULE_H_PAD_DP);
+        int itemWidth = theme.dp(ITEM_WIDTH_DP);
+        int itemGap = theme.dp(ITEM_GAP_DP);
+        int lensSize = theme.dp(LENS_SIZE_DP);
+        int barHeight = theme.dp(CAPSULE_HEIGHT_DP);
+        final float radius = barHeight * 0.5f;
+        int n = tabs.size();
+        int capsuleWidth = horizPad * 2 + n * itemWidth + Math.max(0, n - 1) * itemGap;
 
-        LinearLayout bar = new LinearLayout(activity);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(theme.dp(8), 0, theme.dp(8), 0);
-        bar.setClickable(true);
-        bar.setElevation(theme.dp(10));
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(theme.night ? 0xE8242426 : 0xEEFFFFFF);
-        bg.setCornerRadius(radius);
-        bg.setStroke(Math.max(1, theme.dp(0.8f)), theme.night ? 0x2AFFFFFF : 0x1E000000);
-        bar.setBackground(bg);
-        bar.setClipToOutline(true);
-        bar.setOutlineProvider(new ViewOutlineProvider() {
+        FrameLayout capsule = new FrameLayout(activity);
+        capsule.setClickable(true);
+        capsule.setElevation(theme.dp(8));
+        capsule.setBackground(new LiquidGlassPillDrawable(theme.night, radius, Math.max(1f, theme.dp(1))));
+        capsule.setClipToOutline(true);
+        capsule.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
                 outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
             }
         });
 
+        // Sliding circular "lens" layer behind the selected tab's icon
+        View lens = new View(activity);
+        lens.setBackground(new LiquidLensDrawable(theme.night, theme.brand, theme.dp(1)));
+        lens.setVisibility(View.GONE);
+        FrameLayout.LayoutParams lensLp = new FrameLayout.LayoutParams(lensSize, lensSize);
+        lensLp.gravity = Gravity.TOP | Gravity.START;
+        lensLp.topMargin = theme.dp(4);
+        capsule.addView(lens, lensLp);
+        this.lensView = lens;
+
+        LinearLayout itemsRow = new LinearLayout(activity);
+        itemsRow.setOrientation(LinearLayout.HORIZONTAL);
+        itemsRow.setGravity(Gravity.CENTER_VERTICAL);
+        itemsRow.setPadding(horizPad, 0, horizPad, 0);
+
         slots.clear();
-        for (int i = 0; i < tabs.size(); i++) {
+        for (int i = 0; i < n; i++) {
             final NavBarSpec.TabItem item = tabs.get(i);
             TabSlot slot = buildTabSlot(activity, item);
             slot.button.setOnClickListener(new View.OnClickListener() {
@@ -260,35 +289,33 @@ public final class NavBarOverlay {
                     }
                 });
             }
-            LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-            bar.addView(slot.button, itemLp);
+            LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(itemWidth, barHeight);
+            if (i > 0) {
+                itemLp.leftMargin = itemGap;
+            }
+            itemsRow.addView(slot.button, itemLp);
             slots.add(slot);
         }
 
-        int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
-        int maxCapsuleWidth = theme.dp(460);
-        int widthParam = (screenWidth - 2 * horizMargin > maxCapsuleWidth)
-                ? maxCapsuleWidth : ViewGroup.LayoutParams.MATCH_PARENT;
-        int initialBottom = computeUnconsumedBottomInset(decor, parent) + theme.dp(10);
+        capsule.addView(itemsRow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        int initialBottom = computeUnconsumedBottomInset(decor, parent) + theme.dp(BOTTOM_OFFSET_DP);
         ViewGroup.MarginLayoutParams lp;
         if (parent instanceof RelativeLayout) {
-            RelativeLayout.LayoutParams rlp = new RelativeLayout.LayoutParams(widthParam, barHeight);
+            RelativeLayout.LayoutParams rlp = new RelativeLayout.LayoutParams(capsuleWidth, barHeight);
             rlp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
             rlp.addRule(RelativeLayout.CENTER_HORIZONTAL);
             lp = rlp;
         } else {
             FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
-                    widthParam, barHeight, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                    capsuleWidth, barHeight, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             lp = flp;
         }
-        lp.leftMargin = horizMargin;
-        lp.rightMargin = horizMargin;
         lp.bottomMargin = initialBottom;
 
-        parent.addView(bar, lp);
-        this.capsuleView = bar;
+        parent.addView(capsule, lp);
+        this.capsuleView = capsule;
 
         parentLayoutListener = new View.OnLayoutChangeListener() {
             @Override
@@ -310,28 +337,31 @@ public final class NavBarOverlay {
     private TabSlot buildTabSlot(Context ctx, NavBarSpec.TabItem item) {
         LinearLayout btn = new LinearLayout(ctx);
         btn.setOrientation(LinearLayout.VERTICAL);
-        btn.setGravity(Gravity.CENTER);
+        btn.setGravity(Gravity.CENTER_HORIZONTAL);
         btn.setClickable(true);
         btn.setContentDescription(item.title);
-        btn.setPadding(theme.dp(2), theme.dp(4), theme.dp(2), theme.dp(3));
+        btn.setPadding(theme.dp(2), theme.dp(9), theme.dp(2), theme.dp(4));
 
         GradientDrawable rippleMask = new GradientDrawable();
         rippleMask.setColor(Color.WHITE);
         rippleMask.setCornerRadius(theme.dp(24));
-        int rippleColor = (theme.brand & 0x00FFFFFF) | 0x20000000;
+        int rippleColor = (theme.brand & 0x00FFFFFF) | 0x1E000000;
         btn.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), null, rippleMask));
 
-        TabIconView iconView = new TabIconView(ctx, item.id, theme.dp(19));
-        btn.addView(iconView, new LinearLayout.LayoutParams(theme.dp(36), theme.dp(31)));
+        TabIconView iconView = new TabIconView(ctx, item.id, theme.dp(19.5f));
+        btn.addView(iconView, new LinearLayout.LayoutParams(theme.dp(32), theme.dp(30)));
 
         TextView label = new TextView(ctx);
         label.setText(item.title);
+        label.setIncludeFontPadding(false);
+        label.setMaxLines(1);
         label.setSingleLine(true);
+        label.setEllipsize(null);
         label.setGravity(Gravity.CENTER);
         label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        labelLp.topMargin = theme.dp(1);
+        labelLp.topMargin = theme.dp(2);
         btn.addView(label, labelLp);
 
         return new TabSlot(item, btn, iconView, label);
@@ -348,7 +378,7 @@ public final class NavBarOverlay {
             return;
         }
         selectedTab = item.id;
-        updateSlotSelectionUi();
+        updateSlotSelectionUi(true);
         View target = HostIds.find(decor, host, item.containerIdName);
         if (target != null) {
             try {
@@ -368,16 +398,113 @@ public final class NavBarOverlay {
         }
     }
 
-    private void updateSlotSelectionUi() {
-        int idleColor = theme.night ? 0xFFA6A6AC : 0xFF6B6B72;
-        int washColor = (theme.brand & 0x00FFFFFF) | ((theme.night ? 0x38 : 0x20) << 24);
+    private void updateSlotSelectionUi(boolean allowAnimate) {
+        int idleColor = theme.night ? 0xFFAFAFB6 : 0xFF5A5A60;
+        int selectedIndex = -1;
         for (int i = 0; i < slots.size(); i++) {
             TabSlot slot = slots.get(i);
             boolean active = slot.item.id == selectedTab;
-            slot.iconView.updateStyle(active, theme.brand, idleColor, washColor);
+            if (active) {
+                selectedIndex = i;
+            }
+            slot.iconView.updateStyle(active, theme.brand, idleColor);
             slot.labelView.setTextColor(active ? theme.brand : idleColor);
             slot.labelView.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             slot.button.setSelected(active);
+        }
+        updateLensPosition(selectedIndex, allowAnimate);
+    }
+
+    private void updateLensPosition(int nextIndex, boolean allowAnimate) {
+        if (lensView == null) {
+            return;
+        }
+        if (nextIndex < 0) {
+            cancelLensAnimator();
+            lensView.setVisibility(View.GONE);
+            lastLensIndex = -1;
+            return;
+        }
+        final float targetX = lensTargetX(nextIndex);
+        if (lensView.getVisibility() != View.VISIBLE) {
+            lensView.setVisibility(View.VISIBLE);
+        }
+        if (!allowAnimate || lastLensIndex < 0 || lastLensIndex == nextIndex) {
+            cancelLensAnimator();
+            lensView.setTranslationX(targetX);
+            lensView.setScaleX(1f);
+            lensView.setScaleY(1f);
+            lastLensIndex = nextIndex;
+            return;
+        }
+
+        lastLensIndex = nextIndex;
+        cancelLensAnimator();
+        final float startX = lensView.getTranslationX();
+        if (Math.abs(targetX - startX) < 1f) {
+            lensView.setTranslationX(targetX);
+            lensView.setScaleX(1f);
+            lensView.setScaleY(1f);
+            return;
+        }
+
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(LENS_ANIM_MS);
+        anim.setInterpolator(new DecelerateInterpolator(1.6f));
+        anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator va) {
+                if (lensView == null) {
+                    return;
+                }
+                float t = ((Float) va.getAnimatedValue()).floatValue();
+                lensView.setTranslationX(startX + (targetX - startX) * t);
+                float bulge = (float) Math.sin(Math.PI * t);
+                lensView.setScaleX(1f + 0.25f * bulge);
+                lensView.setScaleY(1f - 0.06f * bulge);
+            }
+        });
+        anim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (lensView != null) {
+                    lensView.setTranslationX(targetX);
+                    lensView.setScaleX(1f);
+                    lensView.setScaleY(1f);
+                }
+                if (lensAnimator == animation) {
+                    lensAnimator = null;
+                }
+            }
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                if (lensView != null) {
+                    lensView.setScaleX(1f);
+                    lensView.setScaleY(1f);
+                }
+                if (lensAnimator == animation) {
+                    lensAnimator = null;
+                }
+            }
+        });
+        lensAnimator = anim;
+        anim.start();
+    }
+
+    private float lensTargetX(int index) {
+        int horizPad = theme.dp(CAPSULE_H_PAD_DP);
+        int itemWidth = theme.dp(ITEM_WIDTH_DP);
+        int itemGap = theme.dp(ITEM_GAP_DP);
+        int lensSize = theme.dp(LENS_SIZE_DP);
+        return horizPad + index * (itemWidth + itemGap) + (itemWidth - lensSize) * 0.5f;
+    }
+
+    private void cancelLensAnimator() {
+        if (lensAnimator != null) {
+            ValueAnimator running = lensAnimator;
+            lensAnimator = null;
+            running.cancel();
         }
     }
 
@@ -396,7 +523,6 @@ public final class NavBarOverlay {
     }
 
     private void applyContentBottomPadding(View flContent, int desiredBottomPad) {
-        lastAppliedBottomPad = desiredBottomPad;
         int flWidth = flContent.getWidth();
         int[] count = new int[] {0};
         walkScrollables(flContent, flWidth, desiredBottomPad, 0, count);
@@ -489,7 +615,6 @@ public final class NavBarOverlay {
             }
         }
         savedPaddings.clear();
-        lastAppliedBottomPad = 0;
     }
 
     private void detach() {
@@ -498,6 +623,7 @@ public final class NavBarOverlay {
     }
 
     private void detachViewsOnly() {
+        cancelLensAnimator();
         if (anchorParent != null && parentLayoutListener != null) {
             anchorParent.removeOnLayoutChangeListener(parentLayoutListener);
         }
@@ -513,8 +639,10 @@ public final class NavBarOverlay {
             }
         }
         capsuleView = null;
+        lensView = null;
         anchorParent = null;
         slots.clear();
+        lastLensIndex = -1;
     }
 
     private ViewGroup findAnchorParent(Activity activity, View decor) {
@@ -630,39 +758,219 @@ public final class NavBarOverlay {
         return sb.toString();
     }
 
-    /** Vector icon drawn cleanly with {@link Path} and {@link Canvas} inside a translucent pill. */
+    /**
+     * Static layered "liquid glass" pill drawable: ~60-65% translucent vertical gradient tint,
+     * glass border rim, and a 1dp top inner specular highlight fading cleanly to the sides.
+     */
+    private static final class LiquidGlassPillDrawable extends Drawable {
+        private final boolean night;
+        private final float radius;
+        private final float strokePx;
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint sheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF fillRect = new RectF();
+        private final RectF rimRect = new RectF();
+        private final RectF sheenRect = new RectF();
+
+        LiquidGlassPillDrawable(boolean night, float radius, float strokePx) {
+            this.night = night;
+            this.radius = radius;
+            this.strokePx = strokePx;
+            fillPaint.setStyle(Paint.Style.FILL);
+            rimPaint.setStyle(Paint.Style.STROKE);
+            rimPaint.setStrokeWidth(strokePx);
+            sheenPaint.setStyle(Paint.Style.STROKE);
+            sheenPaint.setStrokeWidth(strokePx);
+        }
+
+        @Override
+        protected void onBoundsChange(Rect bounds) {
+            super.onBoundsChange(bounds);
+            float w = bounds.width();
+            float h = bounds.height();
+            if (w <= 0f || h <= 0f) {
+                return;
+            }
+            fillRect.set(0f, 0f, w, h);
+            float half = strokePx * 0.5f;
+            rimRect.set(half, half, w - half, h - half);
+            float inset = strokePx * 1.5f;
+            sheenRect.set(inset, inset, w - inset, h - inset);
+
+            fillPaint.setShader(new LinearGradient(
+                    0f, 0f, 0f, h,
+                    night ? 0xA6222226 : 0xA8FFFFFF,
+                    night ? 0x96101014 : 0x94EDEFF4,
+                    Shader.TileMode.CLAMP));
+
+            rimPaint.setShader(new LinearGradient(
+                    0f, 0f, 0f, h,
+                    night ? 0x3CFFFFFF : 0x70FFFFFF,
+                    night ? 0x12FFFFFF : 0x22000000,
+                    Shader.TileMode.CLAMP));
+
+            int peak = night ? 0x3CFFFFFF : 0x59FFFFFF;
+            sheenPaint.setShader(new LinearGradient(
+                    0f, 0f, w, 0f,
+                    new int[] {0x00FFFFFF, peak, 0x00FFFFFF},
+                    new float[] {0.06f, 0.50f, 0.94f},
+                    Shader.TileMode.CLAMP));
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            float w = fillRect.width();
+            float h = fillRect.height();
+            if (w <= 0f || h <= 0f) {
+                return;
+            }
+            canvas.drawRoundRect(fillRect, radius, radius, fillPaint);
+            canvas.drawRoundRect(rimRect, Math.max(1f, radius - strokePx * 0.5f),
+                    Math.max(1f, radius - strokePx * 0.5f), rimPaint);
+            canvas.save();
+            canvas.clipRect(0f, 0f, w, h * 0.42f);
+            float innerR = Math.max(1f, radius - strokePx * 1.5f);
+            canvas.drawRoundRect(sheenRect, innerR, innerR, sheenPaint);
+            canvas.restore();
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            fillPaint.setAlpha(alpha);
+            rimPaint.setAlpha(alpha);
+            sheenPaint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter cf) {
+            fillPaint.setColorFilter(cf);
+            rimPaint.setColorFilter(cf);
+            sheenPaint.setColorFilter(cf);
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /**
+     * Circular translucent glass lens drawable behind the selected tab icon: brighter top sheen,
+     * subtle brand-tinted body, and a faint inner bottom shadow.
+     */
+    private static final class LiquidLensDrawable extends Drawable {
+        private final boolean night;
+        private final int brand;
+        private final float strokePx;
+        private final Paint tintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint sheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        LiquidLensDrawable(boolean night, int brand, float strokePx) {
+            this.night = night;
+            this.brand = brand;
+            this.strokePx = strokePx;
+            tintPaint.setStyle(Paint.Style.FILL);
+            sheenPaint.setStyle(Paint.Style.FILL);
+            ringPaint.setStyle(Paint.Style.STROKE);
+            ringPaint.setStrokeWidth(strokePx);
+        }
+
+        @Override
+        protected void onBoundsChange(Rect bounds) {
+            super.onBoundsChange(bounds);
+            float w = bounds.width();
+            float h = bounds.height();
+            if (w <= 0f || h <= 0f) {
+                return;
+            }
+            int rgb = brand & 0x00FFFFFF;
+            int topColor = rgb | ((night ? 0x3C : 0x26) << 24);
+            int bottomColor = rgb | ((night ? 0x22 : 0x14) << 24);
+            tintPaint.setShader(new LinearGradient(
+                    0f, 0f, 0f, h, topColor, bottomColor, Shader.TileMode.CLAMP));
+
+            float cx = w * 0.5f;
+            float r = Math.min(w, h) * 0.5f;
+            sheenPaint.setShader(new RadialGradient(
+                    cx, h * 0.16f, r * 1.1f,
+                    night ? 0x3CFFFFFF : 0x66FFFFFF,
+                    0x00FFFFFF,
+                    Shader.TileMode.CLAMP));
+
+            ringPaint.setShader(new LinearGradient(
+                    0f, 0f, 0f, h,
+                    night ? 0x46FFFFFF : 0x80FFFFFF,
+                    night ? 0x28000000 : 0x1A000000,
+                    Shader.TileMode.CLAMP));
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            float w = b.width();
+            float h = b.height();
+            if (w <= 0f || h <= 0f) {
+                return;
+            }
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float r = Math.min(w, h) * 0.5f;
+            canvas.drawCircle(cx, cy, r, tintPaint);
+            canvas.drawCircle(cx, cy, r, sheenPaint);
+            canvas.drawCircle(cx, cy, Math.max(1f, r - strokePx * 0.5f), ringPaint);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            tintPaint.setAlpha(alpha);
+            sheenPaint.setAlpha(alpha);
+            ringPaint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter cf) {
+            tintPaint.setColorFilter(cf);
+            sheenPaint.setColorFilter(cf);
+            ringPaint.setColorFilter(cf);
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /** Crisp Path/Canvas vector icons drawn in a 24x24 viewBox with properly scaled stroke widths. */
     private static final class TabIconView extends View {
         private final NavBarSpec.TabId tabId;
         private final float iconPx;
         private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path iconPath = new Path();
 
         private boolean active;
         private int activeColor;
         private int idleColor;
-        private int washColor;
 
-        TabIconView(Context ctx, NavBarSpec.TabId tabId, int iconPx) {
+        TabIconView(Context ctx, NavBarSpec.TabId tabId, float iconPx) {
             super(ctx);
             this.tabId = tabId;
             this.iconPx = iconPx;
             strokePaint.setStyle(Paint.Style.STROKE);
             strokePaint.setStrokeCap(Paint.Cap.ROUND);
             strokePaint.setStrokeJoin(Paint.Join.ROUND);
-            strokePaint.setStrokeWidth(Math.max(2.2f, iconPx / 10.5f));
-            fillPaint.setStyle(Paint.Style.FILL);
         }
 
-        void updateStyle(boolean active, int activeColor, int idleColor, int washColor) {
-            if (this.active == active && this.activeColor == activeColor
-                    && this.idleColor == idleColor && this.washColor == washColor) {
+        void updateStyle(boolean active, int activeColor, int idleColor) {
+            if (this.active == active && this.activeColor == activeColor && this.idleColor == idleColor) {
                 return;
             }
             this.active = active;
             this.activeColor = activeColor;
             this.idleColor = idleColor;
-            this.washColor = washColor;
             invalidate();
         }
 
@@ -674,15 +982,9 @@ public final class NavBarOverlay {
             if (w <= 0f || h <= 0f) {
                 return;
             }
-            if (active) {
-                fillPaint.setColor(washColor);
-                float radius = Math.min(w, h) * 0.48f;
-                canvas.drawCircle(w * 0.5f, h * 0.5f, radius, fillPaint);
-            }
-
-            int tint = active ? activeColor : idleColor;
-            strokePaint.setColor(tint);
-            strokePaint.setStrokeWidth(active ? Math.max(2.4f, iconPx / 9.8f) : Math.max(2.1f, iconPx / 10.8f));
+            // Width is in 24x24 viewBox units because canvas scales by (iconPx / 24f).
+            strokePaint.setColor(active ? activeColor : idleColor);
+            strokePaint.setStrokeWidth(active ? 2.05f : 1.80f);
 
             float scale = iconPx / 24f;
             float ox = (w - iconPx) * 0.5f;
@@ -694,10 +996,10 @@ public final class NavBarOverlay {
 
             iconPath.reset();
             if (tabId == NavBarSpec.TabId.SHELF) {
-                // Rounded book cover + spine + top bookmark notch
+                // Rounded book cover + spine + bookmark notch
                 iconPath.addRoundRect(4.5f, 3f, 19.5f, 21f, 2.2f, 2.2f, Path.Direction.CW);
-                iconPath.moveTo(8.2f, 3.2f);
-                iconPath.lineTo(8.2f, 20.8f);
+                iconPath.moveTo(8.3f, 3.2f);
+                iconPath.lineTo(8.3f, 20.8f);
                 iconPath.moveTo(12.5f, 3.2f);
                 iconPath.lineTo(12.5f, 10.2f);
                 iconPath.lineTo(14.5f, 8.6f);
@@ -705,7 +1007,7 @@ public final class NavBarOverlay {
                 iconPath.lineTo(16.5f, 3.2f);
                 canvas.drawPath(iconPath, strokePaint);
             } else if (tabId == NavBarSpec.TabId.LIBRARY) {
-                // Open book with two curved pages + spine + subtle lines
+                // Classic open two-page book + center spine + subtle page lines
                 iconPath.moveTo(12f, 6.2f);
                 iconPath.cubicTo(9.8f, 4.4f, 6.8f, 3.8f, 3.4f, 4.2f);
                 iconPath.cubicTo(2.8f, 4.3f, 2.4f, 4.8f, 2.4f, 5.4f);
@@ -719,17 +1021,17 @@ public final class NavBarOverlay {
                 iconPath.cubicTo(17.2f, 3.8f, 14.2f, 4.4f, 12f, 6.2f);
                 iconPath.moveTo(12f, 6.2f);
                 iconPath.lineTo(12f, 21.2f);
-                iconPath.moveTo(5.4f, 9.6f);
-                iconPath.lineTo(9.0f, 10.3f);
-                iconPath.moveTo(5.4f, 13.6f);
-                iconPath.lineTo(9.0f, 14.3f);
-                iconPath.moveTo(15.0f, 10.3f);
-                iconPath.lineTo(18.6f, 9.6f);
-                iconPath.moveTo(15.0f, 14.3f);
-                iconPath.lineTo(18.6f, 13.6f);
+                iconPath.moveTo(5.4f, 9.8f);
+                iconPath.lineTo(9.0f, 10.4f);
+                iconPath.moveTo(5.4f, 13.8f);
+                iconPath.lineTo(9.0f, 14.4f);
+                iconPath.moveTo(15.0f, 10.4f);
+                iconPath.lineTo(18.6f, 9.8f);
+                iconPath.moveTo(15.0f, 14.4f);
+                iconPath.lineTo(18.6f, 13.8f);
                 canvas.drawPath(iconPath, strokePaint);
             } else if (tabId == NavBarSpec.TabId.COMMUNITY) {
-                // Discover / Community compass
+                // Discover compass circle + diamond needle
                 canvas.drawCircle(12f, 12f, 8.8f, strokePaint);
                 iconPath.moveTo(15.5f, 8.5f);
                 iconPath.lineTo(13.4f, 13.4f);
@@ -738,7 +1040,7 @@ public final class NavBarOverlay {
                 iconPath.close();
                 canvas.drawPath(iconPath, strokePaint);
             } else {
-                // Profile head + smooth shoulders arc
+                // Profile head circle + smooth shoulder arc
                 canvas.drawCircle(12f, 8.0f, 3.6f, strokePaint);
                 iconPath.moveTo(4.6f, 20.0f);
                 iconPath.cubicTo(4.8f, 15.8f, 8.0f, 13.8f, 12f, 13.8f);
