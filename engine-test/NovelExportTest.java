@@ -35,6 +35,7 @@ public final class NovelExportTest {
         testEpubStructureAndEscaping();
         testCleanupPreservesPreCachedOnCompleteAndCancel();
         testChapterFetcherContractAndPacing();
+        testNovelIdRoutingCancelDisposeAndDbSelection();
         System.out.println("PASS NovelExportTest: catalog/HTML/TXT/EPUB/cleanup/fetcher/pacing/cancel");
     }
 
@@ -545,6 +546,174 @@ public final class NovelExportTest {
         sleeps.clear();
         assertTrue(paced.fetchAndRead(4L, () -> false).fetched, "fetch 4");
         assertEquals(900L, sum(sleeps), "750 + 150 = 900ms jittered gap");
+    }
+
+    private static void testNovelIdRoutingCancelDisposeAndDbSelection() throws Exception {
+        String detailWithId = "{\"status\":{\"httpCode\":200},\"data\":{"
+                + "\"novelId\":787887,\"novelName\":\"免费测试\",\"authorName\":\"测试\"}}";
+        String detailNoId = "{\"status\":{\"httpCode\":200},\"data\":{"
+                + "\"novelName\":\"免费测试\",\"authorName\":\"测试\"}}";
+        String dirs = "{\"status\":{\"httpCode\":200},\"data\":{\"volumeList\":["
+                + "{\"title\":\"第一卷\",\"chapterList\":["
+                + "{\"chapId\":1001,\"title\":\"第一章\",\"order\":1},"
+                + "{\"chapId\":1002,\"title\":\"第二章\",\"order\":2},"
+                + "{\"chapId\":1003,\"title\":\"第三章（未购买）\",\"order\":3}]}]}}";
+        ExportCatalog.Catalog parsedFromJson = ExportCatalog.parse(detailWithId, dirs);
+        assertEquals(787887L, parsedFromJson.novelId, "catalog.novelId parsed from detail JSON");
+        ExportCatalog.Catalog parsedExplicit = ExportCatalog.parse(998877L, detailNoId, dirs);
+        assertEquals(998877L, parsedExplicit.novelId, "catalog.novelId overridden by explicit argument");
+
+        final Map<Long, String> dao = new HashMap<Long, String>();
+        dao.put(1001L, "<p>原有缓存正文</p>");
+        final List<String> fetchCalls = new ArrayList<String>();
+        final List<Long> deleted = new ArrayList<Long>();
+        ChapterFetcher fetcher = ChapterFetcher.forTesting(new ChapterFetcher.LoaderBridge() {
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public boolean isAutoOrderDisabled() {
+                return true;
+            }
+
+            @Override
+            public String unavailableReason() {
+                return "";
+            }
+
+            @Override
+            public void fetchChapter(long chapId, ChapterFetcher.FetchCallback callback) {
+                throw new AssertionError("should route novelId+chapId overload");
+            }
+
+            @Override
+            public void fetchChapter(long novelId, long chapId,
+                                     ChapterFetcher.FetchCallback callback) {
+                fetchCalls.add(novelId + ":" + chapId);
+                if (chapId == 1002L) {
+                    dao.put(1002L, "<p>静默下载章节</p>");
+                    callback.onComplete(true, null);
+                } else {
+                    callback.onComplete(false, "未购买或无法获取");
+                }
+            }
+        }, dao::get, 500L, System::currentTimeMillis, Thread::sleep, mag -> 0L);
+
+        StringWriter sw = new StringWriter();
+        ExportTask task = new ExportTask(dao::get, fetcher, chapId -> {
+            deleted.add(chapId);
+            return dao.remove(chapId) != null;
+        }, () -> false, null);
+        ExportTask.Result res = task.runTxt(parsedExplicit, Collections.singleton(0),
+                "2026-12-06 22:50:00 +08:00", sw, true);
+        assertEquals(2, res.exported, "pre-cached + silent downloaded exported");
+        assertEquals(1, res.fetched, "one chapter fetched");
+        assertEquals(1, res.skipped, "locked chapter skipped");
+        assertEquals(1, res.cleaned, "fetched chapter cleaned");
+        assertEquals(Arrays.asList("998877:1002", "998877:1003"), fetchCalls,
+                "novelId+chapId passed only for uncached chapters");
+        assertEquals(Collections.singletonList(1002L), deleted,
+                "pre-cached 1001 never deleted");
+        assertTrue(dao.containsKey(1001L) && !dao.containsKey(1002L),
+                "pre-existing cache preserved, temp chapter deleted");
+
+        // CancelRegistrar dispose on timeout and cancellation
+        final AtomicBoolean timeoutDisposed = new AtomicBoolean(false);
+        ChapterFetcher cancelTimeoutFetcher = ChapterFetcher.forTesting(new ChapterFetcher.LoaderBridge() {
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public boolean isAutoOrderDisabled() {
+                return true;
+            }
+
+            @Override
+            public String unavailableReason() {
+                return "";
+            }
+
+            @Override
+            public void fetchChapter(long chapId, ChapterFetcher.FetchCallback callback) {
+            }
+
+            @Override
+            public void fetchChapter(long novelId, long chapId,
+                                     ChapterFetcher.FetchCallback callback) {
+                if (callback instanceof ChapterFetcher.CancelRegistrar) {
+                    ((ChapterFetcher.CancelRegistrar) callback).onCancelAction(
+                            () -> timeoutDisposed.set(true));
+                }
+            }
+        }, dao::get, 60L, System::currentTimeMillis, Thread::sleep, mag -> 0L);
+        ChapterFetcher.FetchResult timedOut = cancelTimeoutFetcher.fetchAndRead(998877L, 55L, () -> false);
+        assertTrue(!timedOut.fetched && "下载超时".equals(timedOut.failureReason) && timeoutDisposed.get(),
+                "timeout triggers CancelRegistrar dispose");
+
+        final AtomicBoolean inflightDisposed = new AtomicBoolean(false);
+        final AtomicBoolean cancelFlag = new AtomicBoolean(false);
+        ChapterFetcher cancelInflightFetcher = ChapterFetcher.forTesting(new ChapterFetcher.LoaderBridge() {
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public boolean isAutoOrderDisabled() {
+                return true;
+            }
+
+            @Override
+            public String unavailableReason() {
+                return "";
+            }
+
+            @Override
+            public void fetchChapter(long chapId, ChapterFetcher.FetchCallback callback) {
+            }
+
+            @Override
+            public void fetchChapter(long novelId, long chapId,
+                                     ChapterFetcher.FetchCallback callback) {
+                if (callback instanceof ChapterFetcher.CancelRegistrar) {
+                    ((ChapterFetcher.CancelRegistrar) callback).onCancelAction(
+                            () -> inflightDisposed.set(true));
+                }
+                cancelFlag.set(true);
+            }
+        }, dao::get, 1000L, System::currentTimeMillis, Thread::sleep, mag -> 0L);
+        ChapterFetcher.FetchResult cancelled = cancelInflightFetcher.fetchAndRead(
+                998877L, 56L, cancelFlag::get);
+        assertTrue(cancelled.cancelled && inflightDisposed.get(),
+                "cancellation disposes inflight fetch");
+
+        // Primary DB selection: sf.green.orm.e.db wins and sf.green.orm.db never overwrites it
+        assertEquals(ChapterCacheAccess.DbKind.ENCRYPTED,
+                ChapterCacheAccess.classifyDbPath("/data/user/0/com.sfacg/databases/sf.green.orm.e.db"),
+                "classify encrypted DB");
+        assertEquals(ChapterCacheAccess.DbKind.LEGACY,
+                ChapterCacheAccess.classifyDbPath("/data/user/0/com.sfacg/databases/sf.green.orm.db"),
+                "classify legacy DB");
+        assertEquals(ChapterCacheAccess.DbKind.UNKNOWN,
+                ChapterCacheAccess.classifyDbPath(""), "classify blank path");
+        Object dummyDao = new Object();
+        assertTrue(!ChapterCacheAccess.shouldReplacePrimary(null, false, ChapterCacheAccess.DbKind.LEGACY),
+                "legacy DB never promoted as primary");
+        assertTrue(ChapterCacheAccess.shouldReplacePrimary(null, false, ChapterCacheAccess.DbKind.ENCRYPTED),
+                "encrypted DB promoted");
+        assertTrue(!ChapterCacheAccess.shouldReplacePrimary(dummyDao, true, ChapterCacheAccess.DbKind.LEGACY),
+                "legacy DB cannot overwrite encrypted DB");
+        assertTrue(!ChapterCacheAccess.shouldReplacePrimary(dummyDao, true, ChapterCacheAccess.DbKind.UNKNOWN),
+                "unknown DB cannot overwrite encrypted DB");
+        assertTrue(ChapterCacheAccess.shouldReplacePrimary(dummyDao, false, ChapterCacheAccess.DbKind.ENCRYPTED),
+                "encrypted DB upgrades fallback primary");
+        assertTrue(ChapterCacheAccess.SNAPSHOT_ABSENT != ChapterCacheAccess.SNAPSHOT_NOT_DOWNLOADED
+                && ChapterCacheAccess.SNAPSHOT_NOT_DOWNLOADED != ChapterCacheAccess.SNAPSHOT_DOWNLOADED,
+                "distinct ChapterDao snapshot constants");
     }
 
     private static long sum(List<Long> values) {

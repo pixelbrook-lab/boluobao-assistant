@@ -34,11 +34,17 @@ public final class ExportCatalog {
     }
 
     public static final class Catalog {
+        public final long novelId;
         public final String title;
         public final String author;
         public final List<Volume> volumes;
 
         Catalog(String title, String author, List<Volume> volumes) {
+            this(0L, title, author, volumes);
+        }
+
+        Catalog(long novelId, String title, String author, List<Volume> volumes) {
+            this.novelId = Math.max(0L, novelId);
             this.title = title;
             this.author = author;
             this.volumes = Collections.unmodifiableList(volumes);
@@ -57,10 +63,15 @@ public final class ExportCatalog {
     }
 
     public static Catalog parse(String detailJson, String dirsJson) {
+        return parse(0L, detailJson, dirsJson);
+    }
+
+    public static Catalog parse(long novelId, String detailJson, String dirsJson) {
         checkSize(detailJson);
         checkSize(dirsJson);
         Map<String, Object> detail = requiredMap(requiredRoot(detailJson).get("data"),
                 "detail.data");
+        long resolvedNovelId = novelId > 0L ? novelId : optionalPositiveLong(detail.get("novelId"));
         String title = requiredText(first(detail, "novelName", "title"), "detail title");
         String author = optionalText(detail.get("authorName"));
 
@@ -93,7 +104,7 @@ public final class ExportCatalog {
             }
             volumes.add(new Volume(volumeTitle, chapters));
         }
-        Catalog catalog = new Catalog(title, author, volumes);
+        Catalog catalog = new Catalog(resolvedNovelId, title, author, volumes);
         if (catalog.chapterCount() == 0) {
             throw new IllegalArgumentException("Directory has no chapters");
         }
@@ -157,6 +168,17 @@ public final class ExportCatalog {
 
     private static String optionalText(Object value) {
         return value instanceof String ? ((String) value).trim() : "";
+    }
+
+    private static long optionalPositiveLong(Object value) {
+        if (value == null) {
+            return 0L;
+        }
+        try {
+            return requiredPositiveLong(value, "optional id");
+        } catch (IllegalArgumentException ignored) {
+            return 0L;
+        }
     }
 
     private static long requiredPositiveLong(Object value, String label) {

@@ -255,7 +255,8 @@ public final class ExportTask {
                     if (reason == null && !preCached) {
                         if (fetcher != null && fetcher.isAvailable()) {
                             ChapterFetcher.FetchResult fetchResult =
-                                    fetcher.fetchAndRead(chapter.chapId, cancellation);
+                                    fetcher.fetchAndRead(catalog.novelId, chapter.chapId,
+                                            cancellation);
                             if (fetchResult.cancelled) {
                                 cancelled = true;
                                 break outer;

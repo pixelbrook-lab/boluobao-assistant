@@ -35,6 +35,7 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
@@ -170,7 +171,7 @@ public final class NovelExportService {
     public String autoFetchStatusMessage() {
         ChapterFetcher fetcher = currentFetcher();
         if (fetcher != null && fetcher.isAvailable()) {
-            return "未缓存的章节将通过官方阅读器的加载通道获取；未购买章节自动跳过";
+            return "未缓存的免费或已购章节将通过官方下载通道静默获取（不开启自动订阅）；未购买章节自动跳过";
         }
         return fetcher == null ? ChapterFetcher.UNAVAILABLE_MESSAGE : fetcher.unavailableMessage();
     }
@@ -222,7 +223,7 @@ public final class NovelExportService {
             checkCancelled();
             final ExportCatalog.Catalog catalog;
             try {
-                catalog = ExportCatalog.parse(detail, dirs);
+                catalog = ExportCatalog.parse(novelId, detail, dirs);
             } catch (IllegalArgumentException error) {
                 throw new ExportFailure("书籍目录过大或格式不受支持");
             }
@@ -294,7 +295,8 @@ public final class NovelExportService {
         try {
             checkCancelled();
             if (!ChapterCacheAccess.isReady()) {
-                throw new ExportFailure("缓存读取不可用，请先打开任意章节一次");
+                String msg = ChapterCacheAccess.unavailableMessage();
+                throw new ExportFailure(msg == null || msg.isEmpty() ? "缓存读取不可用" : msg);
             }
             Application app = application;
             if (app == null) {
@@ -386,13 +388,21 @@ public final class NovelExportService {
 
     private ExportTask buildTask(final ExportCatalog.Catalog catalog,
                                final ExportTask.Format format) {
+        final Map<Long, Integer> preDownloadChapStates =
+                new ConcurrentHashMap<Long, Integer>();
         ExportTask.ChapterLoader loader = new ExportTask.ChapterLoader() {
             @Override
             public String load(long chapId) throws Exception {
                 Object chapter = ChapterCacheAccess.load(chapId);
                 String content = ChapterCacheAccess.contentOf(chapter);
-                if (content != null && !content.isEmpty()
-                        && histogramLogged.compareAndSet(false, true)) {
+                if (content == null || content.trim().isEmpty()) {
+                    if (!preDownloadChapStates.containsKey(chapId)) {
+                        Integer snapshot = ChapterCacheAccess.snapshotChapterDownloadState(chapId);
+                        if (snapshot != null) {
+                            preDownloadChapStates.put(chapId, snapshot);
+                        }
+                    }
+                } else if (histogramLogged.compareAndSet(false, true)) {
                     Log.d(TAG, "Novel export sample tag names="
                             + TxtExportWriter.tagHistogram(content));
                 }
@@ -402,7 +412,13 @@ public final class NovelExportService {
         ExportTask.ChapterDeleter deleter = new ExportTask.ChapterDeleter() {
             @Override
             public boolean delete(long chapId) throws Exception {
-                return ChapterCacheAccess.canDelete() && ChapterCacheAccess.delete(chapId);
+                boolean deleted = ChapterCacheAccess.canDelete()
+                        && ChapterCacheAccess.delete(chapId);
+                Integer snapshot = preDownloadChapStates.remove(chapId);
+                if (deleted && snapshot != null) {
+                    ChapterCacheAccess.restoreChapterDownloadState(chapId, snapshot);
+                }
+                return deleted;
             }
         };
         return new ExportTask(loader, currentFetcher(), deleter, new ExportTask.Cancellation() {
