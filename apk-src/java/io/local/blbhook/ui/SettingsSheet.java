@@ -47,6 +47,7 @@ import java.util.Set;
 import java.util.WeakHashMap;
 
 import io.local.blbhook.ShelfExportService;
+import io.local.blbhook.export.NovelDetailHooks;
 import io.local.blbhook.purify.PopupBlocker;
 import io.local.blbhook.purify.PurifySpec;
 import io.local.blbhook.sfacg.BgScheduleMath;
@@ -600,7 +601,7 @@ public final class SettingsSheet {
             groupSummaries.put(group.id, summary);
         }
         card.addView(hairline());
-        addMainRow(card, "阅读与备份", "书架清单导出（JSON / CSV）", PAGE_BACKUP, "阅读与备份");
+        addMainRow(card, "阅读与备份", "书架清单 / 小说 TXT 缓存导出", PAGE_BACKUP, "阅读与备份");
         card.addView(hairline());
         aboutSummary = addMainRow(card, "关于", PanelText.aboutSummary(MODULE_VERSION, HOST_VERSION),
                 PAGE_ABOUT, "关于");
@@ -1020,6 +1021,32 @@ public final class SettingsSheet {
         backupCard.addView(hairline());
         buildExportActionRow(backupCard, "导出书架清单（CSV）", ShelfExportService.Format.CSV);
         body.addView(backupCard, inset(ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        addSectionLabel(body, "小说");
+        LinearLayout novelCard = card();
+        LinearLayout novelRow = new LinearLayout(activity);
+        novelRow.setOrientation(LinearLayout.VERTICAL);
+        novelRow.setMinimumHeight(theme.dp(62));
+        novelRow.setPadding(theme.dp(16), theme.dp(10), theme.dp(14), theme.dp(10));
+        novelRow.setClickable(true);
+        novelRow.setForeground(ripple(0x22FF403A, 0f));
+        novelRow.addView(label("小说导出（TXT）", 15f, theme.textPrimary, false));
+        TextView novelSubtitle = label("仅导出官方 App 已缓存章节；需先打开书籍详情页",
+                12f, theme.textSecondary, false);
+        LinearLayout.LayoutParams novelSubtitleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        novelSubtitleLp.topMargin = theme.dp(3);
+        novelRow.addView(novelSubtitle, novelSubtitleLp);
+        novelRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                NovelDetailHooks.openFromPanel(activity);
+            }
+        });
+        novelCard.addView(novelRow);
+        LinearLayout.LayoutParams novelLp = inset(ViewGroup.LayoutParams.WRAP_CONTENT);
+        novelLp.topMargin = theme.dp(6);
+        body.addView(novelCard, novelLp);
 
         exportProgressRow = new LinearLayout(activity);
         exportProgressRow.setOrientation(LinearLayout.HORIZONTAL);

@@ -18,6 +18,7 @@ public final class HostHooks {
     private static volatile SignedSnapshot snapshot;
     private static volatile Object apiClient;
     private static volatile Object directApiClient;
+    private static volatile long lastNovelId;
 
     private final XposedModule module;
     private final AtomicBoolean requestBuildHooked = new AtomicBoolean(false);
@@ -54,6 +55,7 @@ public final class HostHooks {
                     if (result != null && !isInternal()) {
                         Object url = requestUrl.invoke(result);
                         if (isApiUrl(String.valueOf(url))) {
+                            observeNovelUrl(String.valueOf(url));
                             Object security = requestHeader.invoke(result, "SFSecurity");
                             String value = security == null ? null : String.valueOf(security);
                             if (value != null && !value.trim().isEmpty()) {
@@ -226,6 +228,28 @@ public final class HostHooks {
     public static Object directApiClient() {
         Object direct = directApiClient;
         return direct != null ? direct : apiClient;
+    }
+
+    public static long lastNovelId() {
+        return lastNovelId;
+    }
+
+    private static void observeNovelUrl(String value) {
+        try {
+            String path = URI.create(value).getPath();
+            if (path == null || !path.startsWith("/novels/")) {
+                return;
+            }
+            String id = path.substring("/novels/".length());
+            if (id.isEmpty() || id.indexOf('/') >= 0) {
+                return;
+            }
+            long parsed = Long.parseLong(id);
+            if (parsed > 0L) {
+                lastNovelId = parsed;
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     public static final class SignedSnapshot {

@@ -16,6 +16,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
 import io.local.blbhook.probe.ChapterProbe;
+import io.local.blbhook.export.ChapterCacheAccess;
+import io.local.blbhook.export.NovelDetailHooks;
+import io.local.blbhook.export.NovelExportService;
 import io.local.blbhook.purify.LayoutTracker;
 import io.local.blbhook.purify.PopupBlocker;
 import io.local.blbhook.purify.ViewSweeper;
@@ -138,6 +141,9 @@ public final class HookEntry extends XposedModule {
     private void initInHostApplication(Application app) {
         Prefs.init(app);
         hostHooks.install(app);
+        ChapterCacheAccess.install(this, app);
+        NovelDetailHooks.install(this, app);
+        NovelExportService.get().initialize(app);
         ShelfExportService.get().initialize(app);
         installHostActivityResultHook(app.getClassLoader());
         if (ChapterProbe.ENABLED) {
@@ -174,6 +180,13 @@ public final class HookEntry extends XposedModule {
                         && ShelfExportService.get().handlesRequest((Integer) requestCode)
                         && chain.getThisObject() instanceof Activity) {
                     ShelfExportService.get().onActivityResult(
+                            (Activity) chain.getThisObject(), (Integer) requestCode,
+                            (Integer) chain.getArg(1), (android.content.Intent) chain.getArg(2));
+                }
+                if (requestCode instanceof Integer
+                        && NovelExportService.get().handlesRequest((Integer) requestCode)
+                        && chain.getThisObject() instanceof Activity) {
+                    NovelExportService.get().onActivityResult(
                             (Activity) chain.getThisObject(), (Integer) requestCode,
                             (Integer) chain.getArg(1), (android.content.Intent) chain.getArg(2));
                 }
@@ -265,6 +278,13 @@ public final class HookEntry extends XposedModule {
                             && ShelfExportService.get().handlesRequest((Integer) requestCode)
                             && chain.getThisObject() instanceof Activity) {
                         ShelfExportService.get().onActivityResult(
+                                (Activity) chain.getThisObject(), (Integer) requestCode,
+                                (Integer) chain.getArg(1), (android.content.Intent) chain.getArg(2));
+                    }
+                    if (requestCode instanceof Integer
+                            && NovelExportService.get().handlesRequest((Integer) requestCode)
+                            && chain.getThisObject() instanceof Activity) {
+                        NovelExportService.get().onActivityResult(
                                 (Activity) chain.getThisObject(), (Integer) requestCode,
                                 (Integer) chain.getArg(1), (android.content.Intent) chain.getArg(2));
                     }
