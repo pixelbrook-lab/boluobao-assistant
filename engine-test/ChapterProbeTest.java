@@ -64,6 +64,29 @@ public final class ChapterProbeTest {
         };
         assertEquals("com.sf.ui.novel.reader.ReaderActivity.loadFont|okhttp3.internal.Util.ignore",
                 ChapterProbe.stackSummary(stack));
+
+        StackTraceElement[] producerStack = new StackTraceElement[] {
+                new StackTraceElement("org.matrix.vector.impl.hooks.VectorChain", "proceed", null, -1),
+                new StackTraceElement("io.local.blbhook.probe.ChapterProbe", "observe", null, -1),
+                new StackTraceElement("java.lang.reflect.Method", "invoke", null, -1),
+                new StackTraceElement("w20.g", "run", null, -1),
+                new StackTraceElement("com.sf.data.ChapterRepository", "fill", null, -1),
+                new StackTraceElement("p20.a", "load", null, -1),
+                new StackTraceElement("zw.se.P1", "subscribe", null, -1)
+        };
+        assertEquals("com.sf.data.ChapterRepository.fill|p20.a.load",
+                ChapterProbe.producerStackSummary(producerStack, 12));
+        StackTraceElement[] rxOnlyStack = new StackTraceElement[] {
+                new StackTraceElement("io.local.blbhook.probe.ChapterProbe", "observe", null, -1),
+                new StackTraceElement("w20.g", "run", null, -1),
+                new StackTraceElement("zw.se.P1", "subscribe", null, -1)
+        };
+        assertEquals("w20.g.run|zw.se.P1.subscribe",
+                ChapterProbe.producerStackSummary(rxOnlyStack, 12));
+        assertEquals("true", Boolean.toString(ChapterProbe.isContentSetterName("setContent")));
+        assertEquals("true", Boolean.toString(ChapterProbe.isContentSetterName("setChapterText")));
+        assertEquals("false", Boolean.toString(ChapterProbe.isContentSetterName("getContent")));
+        assertEquals("false", Boolean.toString(ChapterProbe.isContentSetterName("setTitle")));
         StackTraceElement[] filteredStack = new StackTraceElement[] {
                 new StackTraceElement("org.matrix.vector.impl.hooks.VectorChain", "proceed", null, -1),
                 new StackTraceElement("java.lang.reflect.Method", "invoke", null, -1),

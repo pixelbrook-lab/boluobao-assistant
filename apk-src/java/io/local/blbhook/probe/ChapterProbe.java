@@ -55,7 +55,7 @@ import io.github.libxposed.api.XposedModule;
 import io.local.blbhook.sfacg.MiniJson;
 
 public final class ChapterProbe {
-    public static final boolean ENABLED = false;
+    public static final boolean ENABLED = true;
 
     private static final String TAG = "BLBHook";
     private static final String API_HOST = "api.sfacg.com";
@@ -70,10 +70,22 @@ public final class ChapterProbe {
     private static final int MAX_DECODE_CLASSES = 400;
     private static final int MAX_ACCESS_HOOKS = 120;
     private static final int MAX_REFLECTION_LINES = 150;
+    private static final int MAX_CC_REFLECTION_LINES = 80;
+    private static final int MAX_CC_EVENTS = 60;
+    private static final int MAX_PRODUCER_CLASSES = 6;
+    private static final int MAX_PRODUCER_METHOD_LINES = 120;
+    private static final int MAX_LOADER_HOOKS = 20;
+    private static final int MAX_LOADER_EVENTS_PER_METHOD = 6;
+    private static final int MAX_LVM_REFLECTION_LINES = 150;
+    private static final int MAX_LVM_HOOKS = 15;
     private static final long READER_WINDOW_MS = 25000L;
     private static final Pattern CHAP_PATH = Pattern.compile("^/Chaps/(\\d+)", Pattern.CASE_INSENSITIVE);
     private static final Pattern ACCESS_METHOD = Pattern.compile(
             "(?i).*(content|chapter|chap|decrypt|decode|text|novel).*");
+    private static final Pattern CONTENT_SETTER = Pattern.compile(
+            "(?i)(?:set.*(?:content|text)|^setContent$)");
+    private static final Pattern CHAPTER_ID_FIELD = Pattern.compile(
+            "(?i).*(?:chap|chapter).*id.*");
     private static final String[] DECODE_PREFIXES = {
             "com.sf.green", "com.sf.sfdata", "com.sf.data", "com.sf.cache",
             "com.sf.orm", "com.sf.util.security", "com.sf.security"
@@ -103,7 +115,20 @@ public final class ChapterProbe {
     private static final Set<String> REFLECTION_HOST_CLASSES = new LinkedHashSet<String>();
     private static final AtomicBoolean DECODE_STARTED = new AtomicBoolean(false);
     private static final AtomicBoolean REFLECTION_DUMPED = new AtomicBoolean(false);
+    private static final AtomicBoolean CC_STRUCTURE_DUMPED = new AtomicBoolean(false);
     private static final AtomicBoolean FONT_SWAP_USED = new AtomicBoolean(false);
+    private static final Object EXPORT_LOADER_LOCK = new Object();
+    private static final Set<String> PRODUCER_CLASSES = new LinkedHashSet<String>();
+    private static final Map<String, Integer> LOADER_EVENT_COUNTS = new LinkedHashMap<String, Integer>();
+    private static volatile XposedModule probeModule;
+    private static volatile Class<?> chapterContentType;
+    private static volatile String layoutViewModelClassName;
+    private static volatile WeakReference<Object> layoutViewModelInstance =
+            new WeakReference<Object>(null);
+    private static int ccEvents;
+    private static int loaderHooks;
+    private static int lvmHooks;
+    private static boolean lvmInstanceLogged;
     private static final ThreadLocal<Boolean> INTERNAL_TYPEFACE_MUTATION = new ThreadLocal<Boolean>();
     private static volatile Application probeApplication;
     private static volatile ClassLoader hostClassLoader;
@@ -128,7 +153,9 @@ public final class ChapterProbe {
         String paints = "failed";
         String measures = "failed";
         String decode = "failed";
+        String exportLoader = "failed";
         probeApplication = application;
+        probeModule = module;
         hostClassLoader = application.getClassLoader();
         try {
             network = installNetwork(module, application.getClassLoader());
@@ -175,10 +202,16 @@ public final class ChapterProbe {
         } catch (Throwable error) {
             safeError("decode hook failed", error);
         }
+        try {
+            exportLoader = prepareChapterContentProbe(module, application.getClassLoader());
+        } catch (Throwable error) {
+            safeError("chapter content producer hook failed", error);
+        }
         Log.i(TAG, "[CHAP-PROBE] hooks installed network=" + network
                 + " reader=" + reader + " fonts=" + fonts + " draw=" + draw
                 + " runtimeCanvas=" + runtimeCanvas + " textLayout=" + textLayout
-                + " paints=" + paints + " measures=" + measures + " decode=" + decode);
+                + " paints=" + paints + " measures=" + measures + " decode=" + decode
+                + " exportLoader=" + exportLoader);
     }
 
     private static String installNetwork(XposedModule module, ClassLoader loader) throws Exception {
@@ -669,6 +702,498 @@ public final class ChapterProbe {
         return value.substring(0, 3) + "…" + value.substring(value.length() - 2);
     }
 
+    private static String prepareChapterContentProbe(XposedModule module, ClassLoader loader)
+            throws Exception {
+        Class<?> type = Class.forName("com.sf.model.ChapterContent", false, loader);
+        chapterContentType = type;
+        int installed = 0;
+        int failures = 0;
+        Constructor<?>[] constructors = type.getDeclaredConstructors();
+        for (int index = 0; index < constructors.length; index++) {
+            Constructor<?> constructor = constructors[index];
+            Class<?>[] parameters = constructor.getParameterTypes();
+            try {
+                module.hook(constructor).setId("blbhook-probe7-cc-ctor-" + index).intercept(chain -> {
+                    Object result = chain.proceed();
+                    try {
+                        Object[] args = new Object[parameters.length];
+                        for (int i = 0; i < args.length; i++) {
+                            args[i] = chain.getArg(i);
+                        }
+                        observeContentProducer("init", contentTarget(chain.getThisObject(), args),
+                                parameters, args);
+                    } catch (Throwable error) {
+                        safeError("chapter content constructor observation failed", error);
+                    }
+                    return result;
+                });
+                installed++;
+            } catch (Throwable error) {
+                failures++;
+                safeError("chapter content constructor hook failed", error);
+            }
+        }
+        Method[] methods = type.getDeclaredMethods();
+        for (int index = 0; index < methods.length; index++) {
+            Method method = methods[index];
+            if (!isContentSetterName(method.getName())) {
+                continue;
+            }
+            Class<?>[] parameters = method.getParameterTypes();
+            try {
+                module.hook(method).setId("blbhook-probe7-cc-setter-" + index).intercept(chain -> {
+                    Object result = chain.proceed();
+                    try {
+                        Object[] args = new Object[parameters.length];
+                        for (int i = 0; i < args.length; i++) {
+                            args[i] = chain.getArg(i);
+                        }
+                        observeContentProducer("method", contentTarget(chain.getThisObject(), args),
+                                parameters, args);
+                    } catch (Throwable error) {
+                        safeError("chapter content setter observation failed", error);
+                    }
+                    return result;
+                });
+                installed++;
+            } catch (Throwable error) {
+                failures++;
+                safeError("chapter content setter hook failed", error);
+            }
+        }
+        return type.getName() + " constructors=" + constructors.length
+                + " hooks=" + installed + " failures=" + failures;
+    }
+
+    public static boolean isContentSetterName(String name) {
+        return name != null && CONTENT_SETTER.matcher(name).matches();
+    }
+
+    private static Object contentTarget(Object self, Object[] args) {
+        Class<?> type = chapterContentType;
+        if (type != null && type.isInstance(self)) {
+            return self;
+        }
+        if (type != null && args != null) {
+            for (Object arg : args) {
+                if (type.isInstance(arg)) {
+                    return arg;
+                }
+            }
+        }
+        return self;
+    }
+
+    private static void observeContentProducer(String operation, Object target,
+            Class<?>[] parameters, Object[] args) {
+        StackTraceElement[] frames = new Throwable().getStackTrace();
+        discoverLayoutViewModel(frames);
+        discoverProducerClasses(frames);
+        synchronized (EXPORT_LOADER_LOCK) {
+            if (ccEvents >= MAX_CC_EVENTS) {
+                return;
+            }
+            ccEvents++;
+        }
+        Log.i(TAG, "[CC-PROBE] op=" + operation
+                + " chapId=" + maskedChapterId(target, args)
+                + " len=" + contentLengthOf(target)
+                + " stack=" + producerStackSummary(frames, 12));
+    }
+
+    private static String maskedChapterId(Object target, Object[] args) {
+        if (target != null) {
+            Class<?> type = target.getClass();
+            while (type != null) {
+                for (Field field : type.getDeclaredFields()) {
+                    if (!CHAPTER_ID_FIELD.matcher(field.getName()).matches()) {
+                        continue;
+                    }
+                    try {
+                        field.setAccessible(true);
+                        Object value = field.get(target);
+                        if (value instanceof Number) {
+                            return maskNumeric((Number) value);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                type = type.getSuperclass();
+            }
+        }
+        if (args != null) {
+            for (Object arg : args) {
+                if (arg instanceof Number) {
+                    return maskNumeric((Number) arg);
+                }
+            }
+        }
+        return "unavailable";
+    }
+
+    private static int contentLengthOf(Object target) {
+        if (target == null || chapterContentType == null
+                || !chapterContentType.isInstance(target)) {
+            return -1;
+        }
+        try {
+            Method getter = chapterContentType.getDeclaredMethod("getContent");
+            getter.setAccessible(true);
+            Object content = getter.invoke(target);
+            return content instanceof CharSequence ? ((CharSequence) content).length() : -1;
+        } catch (Throwable error) {
+            return -1;
+        }
+    }
+
+    private static String maskNumeric(Number value) {
+        if (value instanceof Byte || value instanceof Short
+                || value instanceof Integer || value instanceof Long) {
+            return maskId(Long.toString(value.longValue()));
+        }
+        return value.getClass().getSimpleName() + "(numeric)";
+    }
+
+    private static String probeArguments(Class<?>[] types, Object[] args) {
+        StringBuilder out = new StringBuilder("[");
+        for (int i = 0; i < types.length; i++) {
+            if (i > 0) {
+                out.append(',');
+            }
+            out.append(i).append('=');
+            Object value = args != null && i < args.length ? args[i] : null;
+            if (value instanceof Number) {
+                out.append(maskNumeric((Number) value));
+            } else {
+                out.append(types[i].getName());
+            }
+        }
+        return out.append(']').toString();
+    }
+
+    public static String producerStackSummary(StackTraceElement[] frames, int limit) {
+        List<StackTraceElement> host = new ArrayList<StackTraceElement>();
+        List<StackTraceElement> rxOnly = new ArrayList<StackTraceElement>();
+        for (StackTraceElement frame : frames) {
+            if (isProducerHostFrame(frame)) {
+                host.add(frame);
+            } else if (isBasicProducerFrame(frame) && isRxFrame(frame.getClassName())) {
+                rxOnly.add(frame);
+            }
+        }
+        List<StackTraceElement> selected = host.isEmpty() ? rxOnly : host;
+        StringBuilder out = new StringBuilder();
+        int count = 0;
+        for (StackTraceElement frame : selected) {
+            if (count > 0) {
+                out.append('|');
+            }
+            out.append(frame.getClassName()).append('.').append(frame.getMethodName());
+            if (++count >= limit) {
+                break;
+            }
+        }
+        return out.toString();
+    }
+
+    private static boolean isBasicProducerFrame(StackTraceElement frame) {
+        String name = frame.getClassName();
+        return !name.startsWith("org.matrix.")
+                && !name.startsWith("io.local.blbhook.")
+                && !name.startsWith("java.lang.reflect.")
+                && !name.startsWith("de.robv")
+                && !name.startsWith("LSPosed")
+                && !name.startsWith("GeneratedProxy_");
+    }
+
+    private static boolean isRxFrame(String name) {
+        return name.startsWith("yc0.") || name.startsWith("w20.")
+                || name.startsWith("zw.") || name.startsWith("io.reactivex.")
+                || name.startsWith("rx.");
+    }
+
+    private static boolean isProducerHostFrame(StackTraceElement frame) {
+        String name = frame.getClassName();
+        if (!isBasicProducerFrame(frame) || isRxFrame(name)
+                || name.startsWith("java.") || name.startsWith("javax.")
+                || name.startsWith("android.") || name.startsWith("androidx.")
+                || name.startsWith("dalvik.") || name.startsWith("kotlin.")
+                || name.startsWith("kotlinx.") || name.startsWith("okhttp3.")
+                || name.startsWith("okio.") || name.startsWith("retrofit2.")
+                || name.startsWith("com.google.") || name.startsWith("com.alibaba.")
+                || name.startsWith("com.squareup.") || name.startsWith("com.bumptech.")
+                || name.startsWith("org.")) {
+            return false;
+        }
+        Class<?> contentType = chapterContentType;
+        return contentType == null || !name.equals(contentType.getName());
+    }
+
+    private static void discoverProducerClasses(StackTraceElement[] frames) {
+        for (StackTraceElement frame : frames) {
+            if (!isProducerHostFrame(frame)) {
+                continue;
+            }
+            String name = frame.getClassName();
+            synchronized (EXPORT_LOADER_LOCK) {
+                if (PRODUCER_CLASSES.contains(name)
+                        || PRODUCER_CLASSES.size() >= MAX_PRODUCER_CLASSES) {
+                    continue;
+                }
+                PRODUCER_CLASSES.add(name);
+            }
+            try {
+                installProducerClass(name);
+            } catch (Throwable error) {
+                safeError("producer class observation failed " + name, error);
+            }
+        }
+    }
+
+    private static void installProducerClass(String name) throws Exception {
+        XposedModule module = probeModule;
+        ClassLoader loader = hostClassLoader;
+        if (module == null || loader == null) {
+            return;
+        }
+        Class<?> type = Class.forName(name, false, loader);
+        Method[] methods = type.getDeclaredMethods();
+        int dumped = 0;
+        for (Method method : methods) {
+            if (dumped >= MAX_PRODUCER_METHOD_LINES) {
+                break;
+            }
+            Log.i(TAG, "[LOADER-PROBE] class=" + name + " method/" + methodSignature(method));
+            dumped++;
+        }
+        Log.i(TAG, "[LOADER-PROBE] class=" + name + " declaredMethods=" + methods.length
+                + " dumped=" + dumped);
+        for (int index = 0; index < methods.length; index++) {
+            Method method = methods[index];
+            if (!isLoaderMethodCandidate(method)) {
+                continue;
+            }
+            synchronized (EXPORT_LOADER_LOCK) {
+                if (loaderHooks >= MAX_LOADER_HOOKS) {
+                    break;
+                }
+                try {
+                    installLoaderMethodHook(module, method, loaderHooks);
+                    loaderHooks++;
+                } catch (Throwable error) {
+                    safeError("loader method hook failed " + methodSignature(method), error);
+                }
+            }
+        }
+    }
+
+    private static boolean isLoaderMethodCandidate(Method method) {
+        boolean numeric = false;
+        for (Class<?> parameter : method.getParameterTypes()) {
+            numeric |= parameter == int.class || parameter == long.class;
+        }
+        Class<?> result = method.getReturnType();
+        Class<?> contentType = chapterContentType;
+        boolean wantedResult = (contentType != null && result == contentType)
+                || result == Object.class || result == void.class || isRxType(result);
+        return numeric && wantedResult;
+    }
+
+    private static boolean isRxType(Class<?> type) {
+        String name = type.getName();
+        String simple = type.getSimpleName();
+        return isRxFrame(name) || simple.contains("Observable") || simple.contains("Flowable")
+                || simple.equals("Single") || simple.equals("Maybe")
+                || simple.equals("Completable");
+    }
+
+    private static void installLoaderMethodHook(XposedModule module, Method method, int index) {
+        Class<?>[] parameters = method.getParameterTypes();
+        String signature = methodSignature(method);
+        module.hook(method).setId("blbhook-probe7-loader-" + index).intercept(chain -> {
+            Object result = chain.proceed();
+            try {
+                Object[] args = new Object[parameters.length];
+                for (int i = 0; i < args.length; i++) {
+                    args[i] = chain.getArg(i);
+                }
+                if (allowLoaderEvent(signature)) {
+                    StringBuilder line = new StringBuilder("[LOADER-PROBE] ")
+                            .append(method.getDeclaringClass().getName()).append('.')
+                            .append(method.getName()).append(" args=")
+                            .append(probeArguments(parameters, args)).append(" stack=")
+                            .append(producerStackSummary(new Throwable().getStackTrace(), 6));
+                    if (method.getReturnType() != void.class) {
+                        line.append(" return=")
+                                .append(result == null ? "null" : result.getClass().getName());
+                        if (result != null && chapterContentType != null
+                                && chapterContentType.isInstance(result)) {
+                            line.append(" len=").append(contentLengthOf(result));
+                        }
+                    }
+                    Log.i(TAG, line.toString());
+                }
+            } catch (Throwable error) {
+                safeError("loader method observation failed", error);
+            }
+            return result;
+        });
+    }
+
+    private static boolean allowLoaderEvent(String signature) {
+        synchronized (EXPORT_LOADER_LOCK) {
+            Integer count = LOADER_EVENT_COUNTS.get(signature);
+            if (count != null && count >= MAX_LOADER_EVENTS_PER_METHOD) {
+                return false;
+            }
+            LOADER_EVENT_COUNTS.put(signature, count == null ? 1 : count + 1);
+            return true;
+        }
+    }
+
+    private static void discoverLayoutViewModel(StackTraceElement[] frames) {
+        if (layoutViewModelClassName != null) {
+            return;
+        }
+        for (StackTraceElement frame : frames) {
+            String name = frame.getClassName();
+            if (!name.startsWith("com.sf.")
+                    || (!name.equals("LayoutViewModel") && !name.endsWith(".LayoutViewModel"))) {
+                continue;
+            }
+            try {
+                installLayoutViewModelProbe(name);
+            } catch (Throwable error) {
+                safeError("LayoutViewModel observation failed " + name, error);
+            }
+            return;
+        }
+    }
+
+    private static void installLayoutViewModelProbe(String name) throws Exception {
+        synchronized (EXPORT_LOADER_LOCK) {
+            if (layoutViewModelClassName != null) {
+                return;
+            }
+        }
+        XposedModule module = probeModule;
+        ClassLoader loader = hostClassLoader;
+        if (module == null || loader == null) {
+            return;
+        }
+        Class<?> type = Class.forName(name, false, loader);
+        synchronized (EXPORT_LOADER_LOCK) {
+            if (layoutViewModelClassName != null) {
+                return;
+            }
+            layoutViewModelClassName = name;
+        }
+        int dumped = 0;
+        for (Field field : type.getDeclaredFields()) {
+            if (dumped >= MAX_LVM_REFLECTION_LINES) {
+                break;
+            }
+            Log.i(TAG, "[LVM-PROBE] field/" + field.getName() + ':' + field.getType().getTypeName());
+            dumped++;
+        }
+        Method[] methods = type.getDeclaredMethods();
+        for (Method method : methods) {
+            if (dumped >= MAX_LVM_REFLECTION_LINES) {
+                break;
+            }
+            Log.i(TAG, "[LVM-PROBE] method/" + methodSignature(method));
+            dumped++;
+        }
+        Log.i(TAG, "[LVM-PROBE] class=" + name + " reflected=" + dumped
+                + " declaredMethods=" + methods.length);
+        for (int index = 0; index < methods.length; index++) {
+            Method method = methods[index];
+            if (!hasNumericParameter(method)) {
+                continue;
+            }
+            synchronized (EXPORT_LOADER_LOCK) {
+                if (lvmHooks >= MAX_LVM_HOOKS) {
+                    break;
+                }
+                try {
+                    installLayoutViewModelMethodHook(module, method, lvmHooks);
+                    lvmHooks++;
+                } catch (Throwable error) {
+                    safeError("LayoutViewModel method hook failed " + methodSignature(method), error);
+                }
+            }
+        }
+    }
+
+    private static boolean hasNumericParameter(Method method) {
+        for (Class<?> parameter : method.getParameterTypes()) {
+            if (parameter == int.class || parameter == long.class
+                    || parameter == Integer.class || parameter == Long.class) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void installLayoutViewModelMethodHook(XposedModule module,
+            Method method, int index) {
+        Class<?>[] parameters = method.getParameterTypes();
+        String signature = methodSignature(method);
+        module.hook(method).setId("blbhook-probe7-lvm-" + index).intercept(chain -> {
+            Object self = chain.getThisObject();
+            if (self != null) {
+                layoutViewModelInstance = new WeakReference<Object>(self);
+                synchronized (EXPORT_LOADER_LOCK) {
+                    if (!lvmInstanceLogged) {
+                        lvmInstanceLogged = true;
+                        Log.i(TAG, "[LVM-PROBE] instance class=" + self.getClass().getName()
+                                + " identity=" + identityHash(self)
+                                + " method=" + method.getName());
+                    }
+                }
+            }
+            Object[] args = new Object[parameters.length];
+            for (int i = 0; i < args.length; i++) {
+                args[i] = chain.getArg(i);
+            }
+            if (allowLoaderEvent(signature)) {
+                Log.i(TAG, "[LVM-PROBE] method=" + method.getName()
+                        + " args=" + probeArguments(parameters, args)
+                        + " receiver=" + (self == null ? "static" : self.getClass().getName()
+                        + '@' + identityHash(self))
+                        + " stack=" + producerStackSummary(new Throwable().getStackTrace(), 6));
+            }
+            return chain.proceed();
+        });
+    }
+
+    private static void dumpChapterContentStructure() {
+        if (!CC_STRUCTURE_DUMPED.compareAndSet(false, true)) {
+            return;
+        }
+        Class<?> type = chapterContentType;
+        if (type == null) {
+            Log.i(TAG, "[CC-PROBE] structure unavailable");
+            return;
+        }
+        int lines = 0;
+        for (Field field : type.getDeclaredFields()) {
+            if (lines >= MAX_CC_REFLECTION_LINES) {
+                break;
+            }
+            Log.i(TAG, "[CC-PROBE] field/" + field.getName() + ':' + field.getType().getTypeName());
+            lines++;
+        }
+        for (Method method : type.getDeclaredMethods()) {
+            if (lines >= MAX_CC_REFLECTION_LINES) {
+                break;
+            }
+            Log.i(TAG, "[CC-PROBE] method/" + methodSignature(method));
+            lines++;
+        }
+        Log.i(TAG, "[CC-PROBE] structure class=" + type.getName() + " lines=" + lines);
+    }
+
     private static String installReader(XposedModule module) throws Exception {
         Method onCreate = Activity.class.getDeclaredMethod("onCreate", Bundle.class);
         module.hook(onCreate).setId("blbhook-chapter-probe6-reader-create").intercept(chain -> {
@@ -932,6 +1457,7 @@ public final class ChapterProbe {
     }
 
     private static void collectReflectionClasses(StackTraceElement[] frames) {
+        discoverLayoutViewModel(frames);
         synchronized (REFLECTION_HOST_CLASSES) {
             for (StackTraceElement frame : frames) {
                 String name = frame.getClassName();
@@ -1735,6 +2261,7 @@ public final class ChapterProbe {
         if (!isReaderActivity(activity.getClass().getName())) {
             return;
         }
+        dumpChapterContentStructure();
         resumedReader = new WeakReference<Activity>(activity);
         ReaderSession existing = activeReaderSession;
         if (existing != null && existing.activity == activity
@@ -2116,6 +2643,8 @@ public final class ChapterProbe {
         if (session == null || result == null) {
             return;
         }
+        StackTraceElement[] frames = new Throwable().getStackTrace();
+        discoverLayoutViewModel(frames);
         int length;
         String census;
         if (result instanceof CharSequence) {
@@ -2150,7 +2679,7 @@ public final class ChapterProbe {
             session.accessCounts.put(signature, count == null ? 1 : count + 1);
         }
         Log.i(TAG, "[ACCESS-PROBE] " + signature + " len=" + length + ' ' + census
-                + " stack=" + accessStackSummary(new Throwable().getStackTrace(), 6));
+                + " stack=" + accessStackSummary(frames, 6));
     }
 
     private static String accessStackSummary(StackTraceElement[] frames, int limit) {
