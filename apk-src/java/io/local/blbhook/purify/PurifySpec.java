@@ -54,6 +54,7 @@ public final class PurifySpec {
 
     // Library keys
     public static final String KEY_LIB_CAROUSEL = "lib_carousel";
+    public static final String KEY_LIB_REFRESH_AD = "lib_refresh_ad";
     public static final String KEY_LIB_ACT_BANNER = "lib_act_banner";
     public static final String KEY_LIB_HOT_TAGS = "lib_hot_tags";
     public static final String KEY_LIB_TIPS_BUBBLE = "lib_tips_bubble";
@@ -252,6 +253,8 @@ public final class PurifySpec {
         // 4. Library
         rules.add(new Rule(KEY_LIB_CAROUSEL, GROUP_LIBRARY, "隐藏书库顶部轮播图",
                 "隐藏书库首页大图轮播广告位", true));
+        rules.add(new Rule(KEY_LIB_REFRESH_AD, GROUP_LIBRARY, "隐藏下拉刷新广告",
+                "屏蔽书库下拉二楼推广横幅与误触跳转，保留下拉刷新功能", true));
         rules.add(new Rule(KEY_LIB_ACT_BANNER, GROUP_LIBRARY, "隐藏活动与征文横幅",
                 "隐藏萌神大赛、冬季征文、专题与广播推广条", true));
         rules.add(new Rule(KEY_LIB_HOT_TAGS, GROUP_LIBRARY, "隐藏热门标签云",
@@ -405,6 +408,7 @@ public final class PurifySpec {
         layouts.add("sf_fragment_shelf");
         layouts.add("sf_fragment_library");
         layouts.add("sf_fragment_recommend_homepage");
+        layouts.add("refresh_header_second_floor_view");
         layouts.add("sf_fragment_mine");
         layouts.add("dy_sf_fragment_mine");
         layouts.add("sf_item_recommend_ad");

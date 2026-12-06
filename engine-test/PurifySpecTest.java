@@ -35,13 +35,14 @@ public final class PurifySpecTest {
             assertTrue(!r.title.contains("BLBHook") && !r.subtitle.contains("BLBHook"),
                     "stale BLBHook display name in rule: " + r.key);
         }
-        assertTrue(PurifySpec.rules().size() == 68,
-                "expected 68 rules, got " + PurifySpec.rules().size());
+        assertTrue(PurifySpec.rules().size() == 69,
+                "expected 69 rules, got " + PurifySpec.rules().size());
 
         // Verify v0.5.0 / v0.6.3 rules and defaults
         assertRule(PurifySpec.KEY_POPUP_SIGN_PROMO, PurifySpec.GROUP_POPUP, true);
         assertRule(PurifySpec.KEY_POPUP_SIGN_DIALOG, PurifySpec.GROUP_POPUP, false);
         assertRule(PurifySpec.KEY_NAV_BEAUTIFY, PurifySpec.GROUP_NAV, false);
+        assertRule(PurifySpec.KEY_LIB_REFRESH_AD, PurifySpec.GROUP_LIBRARY, true);
         assertRule(PurifySpec.KEY_READER_SHARE_GUIDE, PurifySpec.GROUP_READER, true);
         assertRule(PurifySpec.KEY_LIB_TAB_NOVEL, PurifySpec.GROUP_LIBRARY, false);
         assertRule(PurifySpec.KEY_LIB_TAB_COMIC, PurifySpec.GROUP_LIBRARY, false);
@@ -55,6 +56,7 @@ public final class PurifySpecTest {
                 "sf_item_short_novel_index_ad",
                 "sf_item_chatnovel_index_ad",
                 "sf_item_recommend_ai_banner",
+                "refresh_header_second_floor_view",
                 "blb_reader_fragment_menu_click_tips",
                 "sf_activity_main",
                 "main_page",

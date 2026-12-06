@@ -24,6 +24,7 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -342,6 +343,8 @@ public final class ViewSweeper {
     private final WeakHashMap<View, Boolean> attachedObservers = new WeakHashMap<View, Boolean>();
     private final WeakHashMap<View, Boolean> pendingPreDrawSweep = new WeakHashMap<View, Boolean>();
     private final WeakHashMap<Activity, Runnable> pendingDebounced = new WeakHashMap<Activity, Runnable>();
+    private final WeakHashMap<Object, Boolean> savedTwoLevelEnabled = new WeakHashMap<Object, Boolean>();
+    private final WeakHashMap<View, Boolean> savedRefreshClickable = new WeakHashMap<View, Boolean>();
 
     private final AtomicBoolean hooksInstalled = new AtomicBoolean(false);
     private final AtomicBoolean classLoaderHooked = new AtomicBoolean(false);
@@ -349,6 +352,11 @@ public final class ViewSweeper {
     private volatile boolean hasLibraryPagerPolicies = false;
     private volatile Method vpGetCurrentItemMethod;
     private volatile Method vpSetCurrentItem2Method;
+    private volatile Class<?> twoLevelHeaderClass;
+    private volatile Field twoLevelEnableField;
+    private volatile Class<?> girlTwoLevelHeaderClass;
+    private volatile Field girlSecondFloorField;
+    private volatile Class<?> secondFloorViewClass;
     private boolean anyUnassignedInflatePending = false;
     private boolean internalMutation = false;
     private boolean internalPagerWrite = false;
@@ -526,6 +534,258 @@ public final class ViewSweeper {
         } catch (Throwable error) {
             classLoaderHooked.set(false);
             Log.w(TAG, "Failed to hook ViewPager: " + error.getClass().getSimpleName());
+        }
+        installRefreshAdHooks(module, loader);
+    }
+
+    private void installRefreshAdHooks(XposedModule module, ClassLoader loader) {
+        try {
+            Class<?> tl = Class.forName("com.scwang.smartrefresh.layout.header.TwoLevelHeader", false, loader);
+            Field enableField = tl.getDeclaredField("j");
+            enableField.setAccessible(true);
+            twoLevelHeaderClass = tl;
+            twoLevelEnableField = enableField;
+
+            Class<?> gh = Class.forName("com.sf.view.ui.SFGirlTwoLevelRefreshHeader", false, loader);
+            Field sfField = gh.getDeclaredField("q");
+            sfField.setAccessible(true);
+            girlTwoLevelHeaderClass = gh;
+            girlSecondFloorField = sfField;
+            secondFloorViewClass = Class.forName("com.sf.view.ui.SFRefreshSecondFloorView", false, loader);
+
+            for (Method m : gh.getDeclaredMethods()) {
+                String name = m.getName();
+                if (("setHomePageRefreshPush".equals(name) && m.getParameterCount() == 1)
+                        || ("z".equals(name) && m.getParameterCount() == 0)) {
+                    module.hook(m).setId("blbhook-sweeper-refresh-" + name).intercept(chain -> {
+                        Object res = chain.proceed();
+                        if (Looper.myLooper() == Looper.getMainLooper()) {
+                            syncRefreshHeaderPolicy(chain.getThisObject(), null, PurifyConfig.shared(), true);
+                        }
+                        return res;
+                    });
+                }
+            }
+
+            for (Method m : tl.getDeclaredMethods()) {
+                String name = m.getName();
+                if ("l".equals(name) && m.getParameterCount() == 5) {
+                    module.hook(m).setId("blbhook-sweeper-twolevel-moving").intercept(chain -> {
+                        if (Looper.myLooper() == Looper.getMainLooper()) {
+                            Object self = chain.getThisObject();
+                            if (isRefreshTwoLevelHeader(self)) {
+                                syncRefreshHeaderPolicy(self, null, PurifyConfig.shared(), true);
+                            }
+                        }
+                        return chain.proceed();
+                    });
+                } else if ("g".equals(name) && m.getParameterCount() == 3) {
+                    module.hook(m).setId("blbhook-sweeper-twolevel-state").intercept(chain -> {
+                        if (Looper.myLooper() == Looper.getMainLooper()) {
+                            Object self = chain.getThisObject();
+                            if (isRefreshTwoLevelHeader(self)) {
+                                PurifyConfig cfg = PurifyConfig.shared();
+                                syncRefreshHeaderPolicy(self, null, cfg, true);
+                                if (cfg.isEffective(PurifySpec.KEY_LIB_REFRESH_AD)) {
+                                    Object newState = chain.getArg(2);
+                                    if (newState != null && newState.toString().contains("TwoLevel")) {
+                                        return null;
+                                    }
+                                }
+                            }
+                        }
+                        return chain.proceed();
+                    });
+                }
+            }
+
+            try {
+                Class<?> cb = Class.forName("com.sf.view.ui.SFGirlTwoLevelRefreshHeader$a", false, loader);
+                for (Method m : cb.getDeclaredMethods()) {
+                    if ("a".equals(m.getName()) && m.getParameterCount() == 1
+                            && m.getReturnType() == boolean.class) {
+                        module.hook(m).setId("blbhook-sweeper-twolevel-cb").intercept(chain -> {
+                            if (PurifyConfig.shared().isEffective(PurifySpec.KEY_LIB_REFRESH_AD)) {
+                                return Boolean.FALSE;
+                            }
+                            return chain.proceed();
+                        });
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "Failed to hook refresh two-level header: " + error.getClass().getSimpleName());
+        }
+    }
+
+    private boolean isRefreshTwoLevelHeader(Object obj) {
+        if (obj == null) {
+            return false;
+        }
+        Class<?> gh = girlTwoLevelHeaderClass;
+        if (gh != null && gh.isInstance(obj)) {
+            return true;
+        }
+        Class<?> tl = twoLevelHeaderClass;
+        if (tl != null && tl.isInstance(obj) && obj instanceof ViewGroup) {
+            return findSecondFloorChild((ViewGroup) obj) != null;
+        }
+        return false;
+    }
+
+    private View findSecondFloorChild(Object header) {
+        if (header == null) {
+            return null;
+        }
+        Field qField = girlSecondFloorField;
+        Class<?> gh = girlTwoLevelHeaderClass;
+        if (qField != null && gh != null && gh.isInstance(header)) {
+            try {
+                Object val = qField.get(header);
+                if (val instanceof View) {
+                    return (View) val;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (header instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) header;
+            Class<?> sfCls = secondFloorViewClass;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                View child = vg.getChildAt(i);
+                if (child == null) {
+                    continue;
+                }
+                if ((sfCls != null && sfCls.isInstance(child))
+                        || child.getClass().getName().endsWith("SFRefreshSecondFloorView")) {
+                    return child;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void syncRefreshHeaderPolicy(Object header, Plan plan, PurifyConfig cfg, boolean immediate) {
+        if (header == null || cfg == null) {
+            return;
+        }
+        boolean block = cfg.isEffective(PurifySpec.KEY_LIB_REFRESH_AD);
+        Field enableField = twoLevelEnableField;
+        Class<?> tl = twoLevelHeaderClass;
+        if (enableField != null && tl != null && tl.isInstance(header)) {
+            try {
+                if (block) {
+                    boolean cur = enableField.getBoolean(header);
+                    if (!savedTwoLevelEnabled.containsKey(header)) {
+                        savedTwoLevelEnabled.put(header, Boolean.valueOf(cur));
+                    }
+                    if (cur) {
+                        enableField.setBoolean(header, false);
+                    }
+                } else {
+                    Boolean saved = savedTwoLevelEnabled.remove(header);
+                    if (saved != null) {
+                        enableField.setBoolean(header, saved.booleanValue());
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        View secondFloor = findSecondFloorChild(header);
+        if (secondFloor != null) {
+            syncSecondFloorView(secondFloor, plan, block, immediate);
+        }
+    }
+
+    private void syncSecondFloorView(View sfView, Plan plan, boolean block, boolean immediate) {
+        if (sfView == null) {
+            return;
+        }
+        Context ctx = sfView.getContext();
+        View img = ctx != null ? HostIds.find(sfView, ctx, "second_floor_img") : null;
+        View tips = ctx != null ? HostIds.find(sfView, ctx, "refresh_tips_layout") : null;
+        if (block) {
+            suppressRefreshClicks(sfView);
+            suppressRefreshClicks(img);
+            suppressRefreshClicks(tips);
+            if (plan != null) {
+                plan.hideGuarded(sfView, Mode.GONE, PurifySpec.KEY_LIB_REFRESH_AD);
+                if (img != null) {
+                    plan.hideGuarded(img, Mode.GONE, PurifySpec.KEY_LIB_REFRESH_AD);
+                }
+                if (tips != null) {
+                    plan.hideGuarded(tips, Mode.GONE, PurifySpec.KEY_LIB_REFRESH_AD);
+                }
+            } else if (immediate) {
+                applyImmediateHide(null, sfView, Mode.GONE, PurifySpec.KEY_LIB_REFRESH_AD, null, true);
+                if (img != null) {
+                    applyImmediateHide(null, img, Mode.GONE, PurifySpec.KEY_LIB_REFRESH_AD, null, true);
+                }
+                if (tips != null) {
+                    applyImmediateHide(null, tips, Mode.GONE, PurifySpec.KEY_LIB_REFRESH_AD, null, true);
+                }
+            }
+        } else {
+            restoreRefreshClickable(sfView);
+            restoreRefreshClickable(img);
+            restoreRefreshClickable(tips);
+        }
+    }
+
+    private void suppressRefreshClicks(View v) {
+        if (v == null) {
+            return;
+        }
+        if (!savedRefreshClickable.containsKey(v)) {
+            savedRefreshClickable.put(v, Boolean.valueOf(v.isClickable()));
+        }
+        if (v.isClickable()) {
+            v.setClickable(false);
+        }
+    }
+
+    private void restoreRefreshClickable(View v) {
+        if (v == null) {
+            return;
+        }
+        Boolean orig = savedRefreshClickable.remove(v);
+        if (orig != null && v.isClickable() != orig.booleanValue()) {
+            v.setClickable(orig.booleanValue());
+        }
+    }
+
+    private void syncRefreshHeaderTree(View root, Plan plan, PurifyConfig cfg, boolean immediate) {
+        if (root == null || cfg == null) {
+            return;
+        }
+        Context ctx = root.getContext();
+        if (ctx == null) {
+            return;
+        }
+        View refresh = HostIds.find(root, ctx, "swiperefreshlayout");
+        if (refresh instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) refresh;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                View child = vg.getChildAt(i);
+                if (isRefreshTwoLevelHeader(child)) {
+                    syncRefreshHeaderPolicy(child, plan, cfg, immediate);
+                } else if (child != null
+                        && ((secondFloorViewClass != null && secondFloorViewClass.isInstance(child))
+                        || child.getClass().getName().endsWith("SFRefreshSecondFloorView"))) {
+                    syncSecondFloorView(child, plan, cfg.isEffective(PurifySpec.KEY_LIB_REFRESH_AD), immediate);
+                }
+            }
+        }
+        View img = HostIds.find(root, ctx, "second_floor_img");
+        if (img != null && img.getParent() instanceof View) {
+            View parent = (View) img.getParent();
+            View sfRoot = (parent.getParent() instanceof View
+                    && ((secondFloorViewClass != null && secondFloorViewClass.isInstance(parent.getParent()))
+                    || parent.getParent().getClass().getName().endsWith("SFRefreshSecondFloorView")))
+                    ? (View) parent.getParent() : parent;
+            syncSecondFloorView(sfRoot, plan, cfg.isEffective(PurifySpec.KEY_LIB_REFRESH_AD), immediate);
         }
     }
 
@@ -918,7 +1178,16 @@ public final class ViewSweeper {
             }
             return;
         }
+        if ("refresh_header_second_floor_view".equals(layoutName)) {
+            if (cfg.isEffective(PurifySpec.KEY_LIB_REFRESH_AD)) {
+                syncSecondFloorView(view, null, true, true);
+            }
+            return;
+        }
         if ("sf_fragment_recommend_homepage".equals(layoutName)) {
+            if (cfg.isEffective(PurifySpec.KEY_LIB_REFRESH_AD)) {
+                syncRefreshHeaderTree(view, null, cfg, true);
+            }
             if (cfg.isEffective(PurifySpec.KEY_LIB_QUICK_NAV)) {
                 hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_LIB_QUICK_NAV, true,
                         IDS_LIB_QUICK_NAV);
@@ -2129,6 +2398,7 @@ public final class ViewSweeper {
             plan.hideGuarded(HostIds.find(shelfRoot, ctx, "shelfFilter"),
                     Mode.GONE, PurifySpec.KEY_SHELF_FILTER);
         }
+        syncRefreshHeaderTree(shelfRoot, plan, cfg, false);
     }
 
     private void planLibrary(final Activity ctx, View libRoot, final PurifyConfig cfg, final Plan plan) {
@@ -2293,6 +2563,10 @@ public final class ViewSweeper {
         walkTree(libRoot, new NodeVisitor() {
             @Override
             public void visit(View view) {
+                if (isRefreshTwoLevelHeader(view)) {
+                    syncRefreshHeaderPolicy(view, plan, cfg, false);
+                    return;
+                }
                 if (view instanceof ViewGroup && view.getClass().getName().contains("RecyclerView")) {
                     registerRecycler(ctx, (ViewGroup) view);
                 }
@@ -2466,6 +2740,7 @@ public final class ViewSweeper {
                 plan.hide(awardLayout, Mode.GONE, PurifySpec.KEY_MINE_PROMO_ROWS);
             }
         }
+        syncRefreshHeaderTree(mineRoot, plan, cfg, false);
     }
 
     private void planFeed(final Activity ctx, View feedRoot, PurifyConfig cfg, final Plan plan) {
@@ -3199,6 +3474,7 @@ public final class ViewSweeper {
         hasGuardedViews = !guardedViews.isEmpty();
         restoreHeaderElevation(v);
         restoreHeaderForeground(v);
+        restoreRefreshClickable(v);
         SavedState st = savedStates.remove(v);
         if (st == null) {
             return;
