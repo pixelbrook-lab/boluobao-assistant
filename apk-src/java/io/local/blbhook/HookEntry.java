@@ -147,10 +147,10 @@ public final class HookEntry extends XposedModule {
         }
     }
 
-    private static String moduleVersionName(Application app) {
+    private String moduleVersionName(Application app) {
         try {
-            return app.getPackageManager().getPackageInfo(
-                    HookEntry.class.getPackage().getName(), 0).versionName;
+            return app.getPackageManager().getPackageArchiveInfo(
+                    getModuleApplicationInfo().sourceDir, 0).versionName;
         } catch (Throwable error) {
             return "unknown";
         }
