@@ -1,11 +1,14 @@
 package io.local.blbhook.ui;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Typeface;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
+import android.view.View;
+import android.widget.CompoundButton;
 
 import java.lang.reflect.Method;
 
@@ -15,6 +18,7 @@ import java.lang.reflect.Method;
  */
 public final class HostTheme {
     public static final String HOST_PACKAGE = "com.sfacg";
+    private static Boolean hostNightState;
 
     public final boolean night;
     public final int brand;
@@ -110,7 +114,23 @@ public final class HostTheme {
 
     public static boolean isNight(Context context) {
         int mode = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        return mode == Configuration.UI_MODE_NIGHT_YES;
+        if (mode == Configuration.UI_MODE_NIGHT_YES) {
+            hostNightState = Boolean.TRUE;
+            return true;
+        }
+        // The host's custom night switch changes its skin without changing the system uiMode.
+        if (context instanceof Activity) {
+            try {
+                int id = context.getResources().getIdentifier(
+                        "switch_day_night_mode", "id", HOST_PACKAGE);
+                View view = id == 0 ? null : ((Activity) context).findViewById(id);
+                if (view instanceof CompoundButton) {
+                    hostNightState = ((CompoundButton) view).isChecked();
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return hostNightState != null && hostNightState.booleanValue();
     }
 
     /** Density-independent pixels to pixels. */
