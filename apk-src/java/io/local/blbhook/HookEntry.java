@@ -23,6 +23,7 @@ import io.local.blbhook.purify.LayoutTracker;
 import io.local.blbhook.purify.PopupBlocker;
 import io.local.blbhook.purify.ViewSweeper;
 import io.local.blbhook.ui.EntryAnchor;
+import io.local.blbhook.ui.NavBarOverlay;
 import io.local.blbhook.ui.SettingsSheet;
 
 public final class HookEntry extends XposedModule {
@@ -307,6 +308,7 @@ public final class HookEntry extends XposedModule {
                     Object self = chain.getThisObject();
                     if (self instanceof Activity) {
                         SettingsSheet.onActivityDestroyed((Activity) self);
+                        NavBarOverlay.onActivityDestroyed((Activity) self);
                     }
                 } catch (Throwable ignored) {
                 }

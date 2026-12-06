@@ -33,6 +33,8 @@ import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.libxposed.api.XposedModule;
+import io.local.blbhook.ui.NavBarOverlay;
+import io.local.blbhook.ui.NavBarSpec;
 import io.local.blbhook.ui.SettingsSheet;
 
 /**
@@ -963,6 +965,10 @@ public final class ViewSweeper {
                     enforceActiveHeaderForegrounds(host);
                     enforceActiveHeaderBackgrounds(host);
                     enforceLibraryStatusBar(host);
+                    String hostName = host.getClass().getName();
+                    if (ACT_MAIN.equals(hostName) || ACT_MAIN_DY.equals(hostName)) {
+                        NavBarOverlay.syncSelectionThrottled(host);
+                    }
                     if (changed) {
                         Integer c = preDrawCancels.get(decor);
                         int count = c != null ? c.intValue() : 0;
@@ -1700,6 +1706,10 @@ public final class ViewSweeper {
         }
         if (cfg.isEffective(PurifySpec.KEY_NAV_ENTIRE_BAR)) {
             hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_NAV_ENTIRE_BAR, true,
+                    "main_tab_layout", "diy_main_tab_layout");
+            plan.zeroBottomMargin(HostIds.find(decor, ctx, "flContentContainer"));
+        } else if (NavBarSpec.shouldShowBeautifyBar(cfg)) {
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_NAV_BEAUTIFY, true,
                     "main_tab_layout", "diy_main_tab_layout");
             plan.zeroBottomMargin(HostIds.find(decor, ctx, "flContentContainer"));
         } else {
@@ -2784,6 +2794,15 @@ public final class ViewSweeper {
         activeHeaderElevations.put(activity, plan.headerElevations);
         activeHeaderForegrounds.put(activity, plan.headerForegrounds);
         activeHeaderBackgrounds.put(activity, plan.headerBackgrounds);
+
+        String actName = activity.getClass().getName();
+        if (ACT_MAIN.equals(actName) || ACT_MAIN_DY.equals(actName)) {
+            Window w = activity.getWindow();
+            View decor = w != null ? w.getDecorView() : null;
+            if (decor != null) {
+                NavBarOverlay.sync(activity, decor, cfg);
+            }
+        }
         return changedAttached;
     }
 
