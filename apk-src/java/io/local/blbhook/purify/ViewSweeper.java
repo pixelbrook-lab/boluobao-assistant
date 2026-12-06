@@ -2,9 +2,12 @@ package io.local.blbhook.purify;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -18,6 +21,7 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -57,10 +61,12 @@ public final class ViewSweeper {
     private static final class SpacerOverride {
         final int heightPx;
         final boolean night;
+        final float elevationPx;
 
-        SpacerOverride(int heightPx, boolean night) {
+        SpacerOverride(int heightPx, boolean night, float elevationPx) {
             this.heightPx = heightPx;
             this.night = night;
+            this.elevationPx = elevationPx;
         }
     }
 
@@ -113,6 +119,9 @@ public final class ViewSweeper {
         final IdentityHashMap<View, Integer> bottomMargins = new IdentityHashMap<View, Integer>();
         final IdentityHashMap<View, SpacerOverride> headerSpacers = new IdentityHashMap<View, SpacerOverride>();
         final IdentityHashMap<View, Integer> heightOverrides = new IdentityHashMap<View, Integer>();
+        final IdentityHashMap<View, Float> headerElevations = new IdentityHashMap<View, Float>();
+        final Set<View> headerForegrounds = Collections.newSetFromMap(new IdentityHashMap<View, Boolean>());
+        final Set<View> headerBackgrounds = Collections.newSetFromMap(new IdentityHashMap<View, Boolean>());
 
         void hide(View v, Mode mode) {
             hide(v, mode, null);
@@ -138,9 +147,27 @@ public final class ViewSweeper {
             }
         }
 
-        void headerSpacer(View v, int heightPx, boolean night) {
+        void headerSpacer(View v, int heightPx, boolean night, float elevationPx) {
             if (v != null && heightPx > 0) {
-                headerSpacers.put(v, new SpacerOverride(heightPx, night));
+                headerSpacers.put(v, new SpacerOverride(heightPx, night, elevationPx));
+            }
+        }
+
+        void headerElevation(View v, float elevationPx) {
+            if (v != null) {
+                headerElevations.put(v, Float.valueOf(elevationPx));
+            }
+        }
+
+        void headerForeground(View v) {
+            if (v != null) {
+                headerForegrounds.add(v);
+            }
+        }
+
+        void headerBackground(View v) {
+            if (v != null) {
+                headerBackgrounds.add(v);
             }
         }
 
@@ -164,6 +191,20 @@ public final class ViewSweeper {
             new WeakHashMap<Activity, IdentityHashMap<View, SpacerOverride>>();
     private final WeakHashMap<Activity, IdentityHashMap<View, Integer>> activeHeightOverrides =
             new WeakHashMap<Activity, IdentityHashMap<View, Integer>>();
+    private final WeakHashMap<Activity, IdentityHashMap<View, Float>> activeHeaderElevations =
+            new WeakHashMap<Activity, IdentityHashMap<View, Float>>();
+    private final WeakHashMap<Activity, Set<View>> activeHeaderForegrounds =
+            new WeakHashMap<Activity, Set<View>>();
+    private final WeakHashMap<Activity, Set<View>> activeHeaderBackgrounds =
+            new WeakHashMap<Activity, Set<View>>();
+    private final WeakHashMap<View, Float> savedHeaderElevations = new WeakHashMap<View, Float>();
+    private final WeakHashMap<TextView, ColorStateList> savedHeaderTextColors =
+            new WeakHashMap<TextView, ColorStateList>();
+    private final WeakHashMap<ImageView, ColorStateList> savedHeaderImageTints =
+            new WeakHashMap<ImageView, ColorStateList>();
+    private final WeakHashMap<View, Integer> savedHeaderCustomTextColors =
+            new WeakHashMap<View, Integer>();
+    private final WeakHashMap<View, Method> headerCustomTextSetters = new WeakHashMap<View, Method>();
     private final WeakHashMap<Activity, Set<ViewGroup>> trackedRecyclers =
             new WeakHashMap<Activity, Set<ViewGroup>>();
     private final WeakHashMap<View, Boolean> cleanRecyclerChildren = new WeakHashMap<View, Boolean>();
@@ -325,6 +366,10 @@ public final class ViewSweeper {
                     changed |= enforceTrackedRecyclers(host);
                     enforceActiveHeaderSpacers(host);
                     enforceActiveHeightOverrides(host);
+                    enforceActiveHeaderElevations(host);
+                    enforceActiveHeaderForegrounds(host);
+                    enforceActiveHeaderBackgrounds(host);
+                    enforceLibraryStatusBar(host);
                     if (changed) {
                         Integer c = preDrawCancels.get(decor);
                         int count = c != null ? c.intValue() : 0;
@@ -385,6 +430,125 @@ public final class ViewSweeper {
             if (!(bg instanceof HeaderBackdropDrawable)
                     || ((HeaderBackdropDrawable) bg).night != spec.night) {
                 v.setBackground(new HeaderBackdropDrawable(spec.night));
+            }
+            if (v.getElevation() != spec.elevationPx) {
+                v.setElevation(spec.elevationPx);
+            }
+        }
+    }
+
+    private void enforceActiveHeaderElevations(Activity activity) {
+        IdentityHashMap<View, Float> elevations = activeHeaderElevations.get(activity);
+        if (elevations == null) {
+            return;
+        }
+        for (Map.Entry<View, Float> entry : elevations.entrySet()) {
+            View v = entry.getKey();
+            Float target = entry.getValue();
+            if (v != null && target != null && v.getElevation() != target.floatValue()) {
+                v.setElevation(target.floatValue());
+            }
+        }
+    }
+
+    private void enforceActiveHeaderForegrounds(Activity activity) {
+        Set<View> views = activeHeaderForegrounds.get(activity);
+        if (views == null) {
+            return;
+        }
+        for (View v : views) {
+            enforceHeaderForeground(v);
+        }
+    }
+
+    private void enforceHeaderForeground(View v) {
+        if (v instanceof TextView) {
+            TextView text = (TextView) v;
+            if (!savedHeaderTextColors.containsKey(text)) {
+                savedHeaderTextColors.put(text, text.getTextColors());
+            }
+            if (text.getCurrentTextColor() != Color.WHITE) {
+                text.setTextColor(Color.WHITE);
+            }
+            return;
+        }
+        if (v instanceof ImageView) {
+            ImageView image = (ImageView) v;
+            if (!savedHeaderImageTints.containsKey(image)) {
+                savedHeaderImageTints.put(image, image.getImageTintList());
+            }
+            image.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+            return;
+        }
+        try {
+            Method setter = headerCustomTextSetters.get(v);
+            if (setter == null) {
+                setter = v.getClass().getMethod("setTextColor", int.class);
+                headerCustomTextSetters.put(v, setter);
+            }
+            if (!savedHeaderCustomTextColors.containsKey(v)) {
+                int original = HostIds.color(v.getContext(), "index_search_tip");
+                try {
+                    Method getter = v.getClass().getMethod("getTextColor");
+                    Object value = getter.invoke(v);
+                    if (value instanceof Integer) {
+                        original = ((Integer) value).intValue();
+                    }
+                } catch (Throwable ignored) {
+                }
+                savedHeaderCustomTextColors.put(v, Integer.valueOf(original));
+            }
+            setter.invoke(v, Integer.valueOf(Color.WHITE));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void enforceActiveHeaderBackgrounds(Activity activity) {
+        Set<View> views = activeHeaderBackgrounds.get(activity);
+        if (views == null) {
+            return;
+        }
+        for (View v : views) {
+            SavedState state = savedStates.get(v);
+            if (state != null && state.bgSaved && v.getBackground() != state.background) {
+                v.setBackground(state.background);
+            }
+        }
+    }
+
+    private void enforceLibraryStatusBar(Activity activity) {
+        IdentityHashMap<View, SpacerOverride> spacers = activeHeaderSpacers.get(activity);
+        if (spacers == null || spacers.isEmpty()) {
+            return;
+        }
+        boolean visible = false;
+        for (View v : spacers.keySet()) {
+            if (v != null && v.isShown()) {
+                visible = true;
+                break;
+            }
+        }
+        if (!visible) {
+            return;
+        }
+        Window window = activity.getWindow();
+        if (window == null) {
+            return;
+        }
+        if (window.getStatusBarColor() != Color.TRANSPARENT) {
+            window.setStatusBarColor(Color.TRANSPARENT);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsAppearance(0,
+                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+            }
+        } else {
+            View decor = window.getDecorView();
+            int flags = decor.getSystemUiVisibility() & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (flags != decor.getSystemUiVisibility()) {
+                decor.setSystemUiVisibility(flags);
             }
         }
     }
@@ -903,25 +1067,35 @@ public final class ViewSweeper {
 
         final boolean hideCarousel = cfg.isEffective(PurifySpec.KEY_LIB_CAROUSEL);
         if (hideCarousel && !hideAllTop) {
-            // Shared sf_fragment_library header fix:
-            // vp_content already uses android:layout_below="@id/rlt_space_layout", so making
-            // rlt_space_layout VISIBLE with exact header height and branded gradient keeps ALL 4+
-            // tabs (轻小说 / 漫画 / 有声 / 短篇) starting cleanly below title_layout with zero
-            // white-on-white bleed even while scrolled or switching tabs.
             View rltSpace = HostIds.find(libRoot, ctx, "rlt_space_layout");
             if (rltSpace != null) {
                 int headerHeight = computeLibraryHeaderHeight(ctx, libRoot);
                 boolean night = isNight(ctx);
-                plan.headerSpacer(rltSpace, headerHeight, night);
+                float density = ctx.getResources().getDisplayMetrics().density;
+                float backdropElevation = density * 4f;
+                plan.headerSpacer(rltSpace, headerHeight, night, backdropElevation);
                 hideIds(ctx, libRoot, plan, Mode.GONE,
                         "nomal_status_bar", "viewSpace", "diy_main_bg", "white_margin_layout");
-                // Leave rlt_space_layout1 unhidden so host's scroll-triggered white/dark backdrop
-                // fades in synchronously with scrolled black/coral tab & history text colors, and
-                // match its height to headerHeight so no coral strip peeks out below it on scroll.
                 View scrollBackdrop = HostIds.find(libRoot, ctx, "rlt_space_layout1");
-                if (scrollBackdrop != null) {
-                    plan.matchHeight(scrollBackdrop, headerHeight);
+                plan.headerSpacer(scrollBackdrop, headerHeight, night, backdropElevation);
+
+                View titleLayout = HostIds.find(libRoot, ctx, "title_layout");
+                plan.headerElevation(titleLayout, density * 6f);
+                if (titleLayout != null) {
+                    walkTree(titleLayout, new NodeVisitor() {
+                        @Override
+                        public void visit(View view) {
+                            if (view instanceof TextView) {
+                                plan.headerForeground(view);
+                            }
+                        }
+                    });
                 }
+                plan.headerForeground(HostIds.find(libRoot, ctx, "search_marquee_view"));
+                plan.headerForeground(HostIds.find(libRoot, ctx, "search_img"));
+                plan.headerForeground(HostIds.find(libRoot, ctx, "iv_stackroom_history"));
+                plan.headerBackground(HostIds.find(libRoot, ctx, "search_layout"));
+                plan.headerBackground(HostIds.find(libRoot, ctx, "reader_history_icon"));
             }
         }
 
@@ -1479,6 +1653,9 @@ public final class ViewSweeper {
             }
             nextTouched.add(v);
             saveIfNeeded(v, true, true, false, false, true, true);
+            if (!savedHeaderElevations.containsKey(v)) {
+                savedHeaderElevations.put(v, Float.valueOf(v.getElevation()));
+            }
             if (v.getVisibility() != View.VISIBLE) {
                 v.setVisibility(View.VISIBLE);
             }
@@ -1495,9 +1672,45 @@ public final class ViewSweeper {
                     || ((HeaderBackdropDrawable) bg).night != spec.night) {
                 v.setBackground(new HeaderBackdropDrawable(spec.night));
             }
+            if (v.getElevation() != spec.elevationPx) {
+                v.setElevation(spec.elevationPx);
+            }
         }
 
-        // 3. Apply height-only overrides (e.g. align rlt_space_layout1 height without touching visibility/alpha)
+        for (Map.Entry<View, Float> entry : plan.headerElevations.entrySet()) {
+            View v = entry.getKey();
+            Float target = entry.getValue();
+            if (v == null || target == null) {
+                continue;
+            }
+            nextTouched.add(v);
+            if (!savedHeaderElevations.containsKey(v)) {
+                savedHeaderElevations.put(v, Float.valueOf(v.getElevation()));
+            }
+            if (v.getElevation() != target.floatValue()) {
+                v.setElevation(target.floatValue());
+            }
+        }
+
+        for (View v : plan.headerForegrounds) {
+            if (v != null) {
+                nextTouched.add(v);
+                enforceHeaderForeground(v);
+            }
+        }
+
+        for (View v : plan.headerBackgrounds) {
+            if (v != null) {
+                nextTouched.add(v);
+                saveIfNeeded(v, false, false, false, false, true, false);
+                SavedState state = savedStates.get(v);
+                if (state != null && state.bgSaved && v.getBackground() != state.background) {
+                    v.setBackground(state.background);
+                }
+            }
+        }
+
+        // 3. Apply height-only overrides
         for (Map.Entry<View, Integer> entry : plan.heightOverrides.entrySet()) {
             View v = entry.getKey();
             int targetHeight = entry.getValue().intValue();
@@ -1541,7 +1754,11 @@ public final class ViewSweeper {
                 boolean stillSpacer = plan.headerSpacers.containsKey(v);
                 boolean stillHeight = plan.heightOverrides.containsKey(v);
                 boolean stillMargin = plan.bottomMargins.containsKey(v);
-                if (!stillHidden && !stillSpacer && !stillHeight && !stillMargin) {
+                boolean stillElevation = plan.headerElevations.containsKey(v);
+                boolean stillForeground = plan.headerForegrounds.contains(v);
+                boolean stillBackground = plan.headerBackgrounds.contains(v);
+                if (!stillHidden && !stillSpacer && !stillHeight && !stillMargin
+                        && !stillElevation && !stillForeground && !stillBackground) {
                     if (!v.isAttachedToWindow() && cfg.isMasterEnabled()) {
                         String rk = hiddenRuleKeys.get(v);
                         if (rk != null && cfg.isEffective(rk)) {
@@ -1592,6 +1809,12 @@ public final class ViewSweeper {
                         }
                     }
                 }
+                if (!stillSpacer && !stillElevation) {
+                    restoreHeaderElevation(v);
+                }
+                if (!stillForeground) {
+                    restoreHeaderForeground(v);
+                }
             }
         }
 
@@ -1599,6 +1822,9 @@ public final class ViewSweeper {
         activeHides.put(activity, plan.hides);
         activeHeaderSpacers.put(activity, plan.headerSpacers);
         activeHeightOverrides.put(activity, plan.heightOverrides);
+        activeHeaderElevations.put(activity, plan.headerElevations);
+        activeHeaderForegrounds.put(activity, plan.headerForegrounds);
+        activeHeaderBackgrounds.put(activity, plan.headerBackgrounds);
     }
 
     private void saveIfNeeded(View v, boolean needVis, boolean needHeight,
@@ -1646,8 +1872,37 @@ public final class ViewSweeper {
         }
     }
 
+    private void restoreHeaderElevation(View v) {
+        Float original = savedHeaderElevations.remove(v);
+        if (original != null && v.getElevation() != original.floatValue()) {
+            v.setElevation(original.floatValue());
+        }
+    }
+
+    private void restoreHeaderForeground(View v) {
+        if (v instanceof TextView && savedHeaderTextColors.containsKey(v)) {
+            ColorStateList original = savedHeaderTextColors.remove((TextView) v);
+            ((TextView) v).setTextColor(original);
+        } else if (v instanceof ImageView && savedHeaderImageTints.containsKey(v)) {
+            ColorStateList original = savedHeaderImageTints.remove((ImageView) v);
+            ((ImageView) v).setImageTintList(original);
+        } else if (savedHeaderCustomTextColors.containsKey(v)) {
+            Integer original = savedHeaderCustomTextColors.remove(v);
+            Method setter = headerCustomTextSetters.get(v);
+            if (original != null && setter != null) {
+                try {
+                    setter.invoke(v, original);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        headerCustomTextSetters.remove(v);
+    }
+
     private void restore(View v) {
         hiddenRuleKeys.remove(v);
+        restoreHeaderElevation(v);
+        restoreHeaderForeground(v);
         SavedState st = savedStates.remove(v);
         if (st == null) {
             return;

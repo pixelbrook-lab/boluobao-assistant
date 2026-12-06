@@ -79,6 +79,18 @@ public final class HostIds {
         }
     }
 
+    public static int color(Context context, String name) {
+        if (context == null || name == null || name.isEmpty()) {
+            return 0;
+        }
+        try {
+            int resolved = context.getResources().getIdentifier(name, "color", HOST_PACKAGE);
+            return resolved != 0 ? context.getResources().getColor(resolved) : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
     public static View find(View root, Context context, String name) {
         if (root == null) {
             return null;
