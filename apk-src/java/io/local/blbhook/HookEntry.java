@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
+import io.local.blbhook.probe.ChapterProbe;
 import io.local.blbhook.purify.LayoutTracker;
 import io.local.blbhook.purify.PopupBlocker;
 import io.local.blbhook.purify.ViewSweeper;
@@ -136,10 +137,13 @@ public final class HookEntry extends XposedModule {
     private void initInHostApplication(Application app) {
         Prefs.init(app);
         hostHooks.install(app);
+        if (ChapterProbe.ENABLED) {
+            ChapterProbe.install(this, app);
+        }
         SigninService.get().initialize(app);
         BgSigninWorker.install(this, app);
         if (readyLogged.compareAndSet(false, true)) {
-            safeInfo("BLBHook 0.5.1 ready in com.sfacg");
+            safeInfo("BLBHook 0.5.1-probe ready in com.sfacg");
         }
     }
 
