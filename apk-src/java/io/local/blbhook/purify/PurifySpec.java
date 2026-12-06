@@ -41,6 +41,7 @@ public final class PurifySpec {
     public static final String KEY_NAV_TAB_COMMUNITY = "nav_tab_community";
     public static final String KEY_NAV_TAB_MINE = "nav_tab_mine";
     public static final String KEY_NAV_ENTIRE_BAR = "nav_entire_bar";
+    public static final String KEY_NAV_BEAUTIFY = "nav_beautify";
 
     // Shelf keys
     public static final String KEY_SHELF_EDIT_PUSH = "shelf_edit_push";
@@ -229,6 +230,8 @@ public final class PurifySpec {
                 "隐藏后可长按书架标题栏打开菠萝包助手", false));
         rules.add(new Rule(KEY_NAV_ENTIRE_BAR, GROUP_NAV, "隐藏整条底部导航栏",
                 "彻底隐藏底栏并消除底部空白（长按书架标题打开设置）", false));
+        rules.add(new Rule(KEY_NAV_BEAUTIFY, GROUP_NAV, "美化底栏",
+                "悬浮半透明胶囊底栏，隐藏什么标签就少几个按钮", false));
 
         // 3. Shelf
         rules.add(new Rule(KEY_SHELF_EDIT_PUSH, GROUP_SHELF, "隐藏「编辑推荐」卡片",
@@ -419,10 +422,26 @@ public final class PurifySpec {
         layouts.add("sf_item_recommend_ai_banner");
         layouts.add("sf_item_recommend_hot_tags");
         layouts.add("sf_item_recommend_hot_push");
+        layouts.add("sf_activity_main");
+        layouts.add("main_page");
+        layouts.add("main_page_normal");
+        layouts.add("main_page_diy");
+        layouts.add("sf_activity_novel_listdetail");
+        layouts.add("dy_cn_activity_chat_novel_detail");
+        layouts.add("sf_novel_detail_item");
+        layouts.add("sf_bookdetail_top_layout");
         layouts.add("sf_noveldetail_base_menu_layout");
         layouts.add("sf_detail_danmaku_item_layout");
+        layouts.add("dy_sf_detail_danmaku_item_layout");
         layouts.add("sf_detail_act_pushes_layout");
         layouts.add("sf_detail_info_layout");
+        layouts.add("sf_fragment_feed_view_page");
+        layouts.add("blb_reader_fragment_reading");
+        layouts.add("blb_reader_fragment_layout_page_last");
+        layouts.add("blb_reader_fragment_layout_page_last2");
+        layouts.add("dy_blb_reader_fragment_layout_page_last");
+        layouts.add("sf_comic_reader_layout_page_last");
+        layouts.add("sf_activity_search_book_list");
         layouts.add("search_hot_key_header");
         layouts.add("search_hot_word_header");
         layouts.add("item_search_book_list_banner");
@@ -494,6 +513,9 @@ public final class PurifySpec {
         }
         if ("sf_detail_danmaku_item_layout".equals(layoutName)) {
             return KEY_DETAIL_SUPPORTER_TICKER;
+        }
+        if ("sf_detail_act_pushes_layout".equals(layoutName)) {
+            return KEY_DETAIL_ACT_BANNERS;
         }
         if ("search_hot_key_header".equals(layoutName)) {
             return KEY_SEARCH_HOT_KEYS;

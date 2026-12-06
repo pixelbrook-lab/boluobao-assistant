@@ -82,6 +82,7 @@ public final class HookEntry extends XposedModule {
         installAttachHook(from);
         installOnCreateHook(from);
         installActivityHooks();
+        ViewSweeper.get().installHooks(this);
         LayoutTracker.install(this);
         PopupBlocker.install(this);
     }

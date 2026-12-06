@@ -17,6 +17,7 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.view.Window;
+import android.view.animation.Animation;
 import android.widget.ImageView;
 import android.widget.TextView;
 
@@ -29,6 +30,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import io.github.libxposed.api.XposedModule;
+import io.local.blbhook.ui.SettingsSheet;
 
 /**
  * Reversible, page-scoped view purifier for {@code com.sfacg}.
@@ -70,19 +75,110 @@ public final class ViewSweeper {
         }
     }
 
+    private static final String[] IDS_DETAIL_FLOAT_MASCOT = {
+            "viewSwitcher", "layoutPushFlower", "webPushFlower", "webFlower"
+    };
+    private static final String[] IDS_DETAIL_ACT_BANNERS = {
+            "act_pushes_layout", "welfareProgressView", "memberFreeLayout"
+    };
+    private static final String[] IDS_DETAIL_CARD_REWARD = {
+            "card_reward_layout", "tv_discount_tip"
+    };
+    private static final String[] IDS_DETAIL_TAGS = {
+            "systags_layout", "tags_layout", "llt_bookdetail_noveltag"
+    };
+    private static final String[] IDS_SHELF_EDIT_PUSH = {
+            "tvPush", "push_edit_cmt", "push_editor_cmt_content", "push_novel_name", "push_novel_name2"
+    };
+    private static final String[] IDS_SHELF_ALL_PROMO = {
+            "top_recommend_cover", "tvPush", "push_edit_cmt", "push_editor_cmt_content",
+            "push_novel_name", "push_novel_name2", "wantlookLayout", "sign_container"
+    };
+    private static final String[] IDS_LIB_TIPS = {
+            "announcementView", "guild_shuku_chat_tip"
+    };
+    private static final String[] IDS_LIB_QUICK_NAV = {
+            "action_to_list_content", "llt_info_head_action_layout"
+    };
+    private static final String[] IDS_MINE_MEMBER_BANNER = {
+            "memberBenefitsLayout", "layout_member_banner"
+    };
+    private static final String[] IDS_MINE_TIPS_ART = {
+            "prop_list_tips_img", "gold_mall_tips_img", "mall_has_new_tips_icon"
+    };
+    private static final String[] IDS_READER_SHARE_GUIDE = {
+            "reader_mark_layout", "rltShareGuide", "rltLongClickGuide", "rltDaShangGuide"
+    };
+    private static final String[] IDS_READER_FLOAT_OP = {
+            "layoutFunction", "imgFunction", "imgBadge"
+    };
+    private static final String[] IDS_READER_CARD_REWARD = {
+            "card_reward_btn", "card_reward_gif", "card_reward_layout"
+    };
+    private static final String[] IDS_READER_END_ACT = {
+            "act_push_layout", "webFlower", "cutFightFrameLayout"
+    };
+    private static final String[] IDS_READER_END_GOODS = {
+            "hotGoodsListView", "hotGoodsListView2",
+            "hotGoodBanner", "hotGoodBanner2",
+            "iv_bottom_author_entry", "iv_bottom_author_entry1"
+    };
+    private static final String[] IDS_READER_END_RECS = {
+            "guess_you_like", "guess_you_like2",
+            "fresh_new_list", "fresh_new_list2",
+            "baseListView", "baseListView2",
+            "bookListItem", "bookListItem2"
+    };
+    private static final String[] IDS_READER_END_SOCIAL = {
+            "reader_share_tips", "reader_share_tips2",
+            "last_page_tips_image2", "last_page_tips_image2_2",
+            "social_recycler", "social_recycler_2"
+    };
+    private static final String[] IDS_READER_END_ACTIONS = {
+            "ticket_btn", "ticket_btn2", "pay_btn", "pay_btn2", "cmt_btn", "cmt_btn2"
+    };
+    private static final String[] IDS_SEARCH_HOT_RANKS = {
+            "hot_novel_layout", "hot_comic_layout", "hot_album_layout", "hot_chat_novel_layout"
+    };
+    private static final String[] IDS_SEARCH_BANNERS_RECS = {
+            "adView", "search_book_list_hot_layout_section",
+            "flowLayoutRecommendBookList", "flowLayoutHotBookList"
+    };
+
     private static final class HideEntry {
         final Mode mode;
         final String ruleKey;
+        final String secondRuleKey;
+        final boolean guard;
 
         HideEntry(Mode mode, String ruleKey) {
+            this(mode, ruleKey, null, false);
+        }
+
+        HideEntry(Mode mode, String ruleKey, String secondRuleKey, boolean guard) {
             this.mode = mode;
             this.ruleKey = ruleKey;
+            this.secondRuleKey = secondRuleKey;
+            this.guard = guard;
+        }
+
+        boolean isEffective(PurifyConfig cfg) {
+            if (!cfg.isMasterEnabled()) {
+                return false;
+            }
+            if (ruleKey != null && !cfg.isEffective(ruleKey)) {
+                return false;
+            }
+            if (secondRuleKey != null && !cfg.isEffective(secondRuleKey)) {
+                return false;
+            }
+            return true;
         }
     }
 
     private static final class SavedState {
-        final boolean visSaved;
-        final int visibility;
+        boolean visSaved;
+        int visibility;
         final boolean heightSaved;
         final int height;
         final boolean topMarginSaved;
@@ -124,21 +220,30 @@ public final class ViewSweeper {
         final Set<View> headerBackgrounds = Collections.newSetFromMap(new IdentityHashMap<View, Boolean>());
 
         void hide(View v, Mode mode) {
-            hide(v, mode, null);
+            hide(v, mode, null, null, false);
         }
 
         void hide(View v, Mode mode, String ruleKey) {
+            hide(v, mode, ruleKey, null, false);
+        }
+
+        void hideGuarded(View v, Mode mode, String ruleKey) {
+            hide(v, mode, ruleKey, null, true);
+        }
+
+        void hide(View v, Mode mode, String ruleKey, String secondRuleKey, boolean guard) {
             if (v == null) {
                 return;
             }
             HideEntry existing = hides.get(v);
-            if (existing == null || mode == Mode.COLLAPSE_HEIGHT
-                    || (existing.mode == Mode.INVISIBLE && mode == Mode.GONE)) {
-                hides.put(v, new HideEntry(mode, ruleKey != null ? ruleKey
-                        : (existing != null ? existing.ruleKey : null)));
-            } else if (existing.ruleKey == null && ruleKey != null) {
-                hides.put(v, new HideEntry(existing.mode, ruleKey));
-            }
+            boolean upgrade = existing == null || mode == Mode.COLLAPSE_HEIGHT
+                    || (existing.mode == Mode.INVISIBLE && mode == Mode.GONE);
+            Mode nextMode = upgrade ? mode : existing.mode;
+            String nextRule = ruleKey != null ? ruleKey : (existing != null ? existing.ruleKey : null);
+            String nextSecond = secondRuleKey != null ? secondRuleKey
+                    : (existing != null ? existing.secondRuleKey : null);
+            boolean nextGuard = guard || (existing != null && existing.guard);
+            hides.put(v, new HideEntry(nextMode, nextRule, nextSecond, nextGuard));
         }
 
         void zeroBottomMargin(View v) {
@@ -184,6 +289,7 @@ public final class ViewSweeper {
     private final WeakHashMap<View, SavedState> savedStates = new WeakHashMap<View, SavedState>();
     private final WeakHashMap<View, String> hiddenRuleKeys = new WeakHashMap<View, String>();
     private final WeakHashMap<View, HideEntry> inflatedHidden = new WeakHashMap<View, HideEntry>();
+    private final WeakHashMap<View, HideEntry> guardedViews = new WeakHashMap<View, HideEntry>();
     private final WeakHashMap<Activity, Set<View>> touchedByActivity = new WeakHashMap<Activity, Set<View>>();
     private final WeakHashMap<Activity, IdentityHashMap<View, HideEntry>> activeHides =
             new WeakHashMap<Activity, IdentityHashMap<View, HideEntry>>();
@@ -211,7 +317,14 @@ public final class ViewSweeper {
     private final WeakHashMap<View, Integer> preDrawCancels = new WeakHashMap<View, Integer>();
     private final WeakHashMap<View, Long> lastTabSwitchAt = new WeakHashMap<View, Long>();
     private final WeakHashMap<View, Boolean> attachedObservers = new WeakHashMap<View, Boolean>();
+    private final WeakHashMap<View, Boolean> pendingPreDrawSweep = new WeakHashMap<View, Boolean>();
     private final WeakHashMap<Activity, Runnable> pendingDebounced = new WeakHashMap<Activity, Runnable>();
+
+    private final AtomicBoolean hooksInstalled = new AtomicBoolean(false);
+    private volatile boolean hasGuardedViews = false;
+    private boolean anyUnassignedInflatePending = false;
+    private boolean internalMutation = false;
+    private boolean insideSweep = false;
 
     private volatile WeakReference<Activity> activeActivityRef = new WeakReference<Activity>(null);
 
@@ -220,6 +333,138 @@ public final class ViewSweeper {
 
     public static ViewSweeper get() {
         return INSTANCE;
+    }
+
+    public void installHooks(XposedModule module) {
+        if (module == null || !hooksInstalled.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            Method setVis = View.class.getDeclaredMethod("setVisibility", int.class);
+            module.hook(setVis).setId("blbhook-sweeper-view-visibility").intercept(chain -> {
+                if (!hasGuardedViews || internalMutation
+                        || Looper.myLooper() != Looper.getMainLooper()) {
+                    return chain.proceed();
+                }
+                Object selfObj = chain.getThisObject();
+                if (!(selfObj instanceof View)) {
+                    return chain.proceed();
+                }
+                View v = (View) selfObj;
+                HideEntry entry = guardedViews.get(v);
+                if (entry == null) {
+                    return chain.proceed();
+                }
+                PurifyConfig cfg = PurifyConfig.shared();
+                if (!entry.isEffective(cfg)) {
+                    guardedViews.remove(v);
+                    hasGuardedViews = !guardedViews.isEmpty();
+                    return chain.proceed();
+                }
+                Object arg0 = chain.getArg(0);
+                int requestedVis = (arg0 instanceof Integer) ? ((Integer) arg0).intValue() : View.VISIBLE;
+                recordHostRequestedVisibility(v, requestedVis);
+                int targetVis = (entry.mode == Mode.INVISIBLE) ? View.INVISIBLE : View.GONE;
+                if (requestedVis != targetVis) {
+                    if (v.getVisibility() != targetVis) {
+                        return chain.proceed(new Object[] {Integer.valueOf(targetVis)});
+                    }
+                    return null;
+                }
+                return chain.proceed();
+            });
+        } catch (Throwable error) {
+            Log.w(TAG, "Failed to hook View.setVisibility: " + error.getClass().getSimpleName());
+        }
+
+        try {
+            Method startAnim = View.class.getDeclaredMethod("startAnimation", Animation.class);
+            module.hook(startAnim).setId("blbhook-sweeper-view-start-anim").intercept(chain -> {
+                if (!hasGuardedViews || internalMutation
+                        || Looper.myLooper() != Looper.getMainLooper()) {
+                    return chain.proceed();
+                }
+                Object selfObj = chain.getThisObject();
+                if (!(selfObj instanceof View)) {
+                    return chain.proceed();
+                }
+                View v = (View) selfObj;
+                HideEntry entry = guardedViews.get(v);
+                if (entry != null) {
+                    if (entry.isEffective(PurifyConfig.shared())) {
+                        return null;
+                    }
+                    guardedViews.remove(v);
+                    hasGuardedViews = !guardedViews.isEmpty();
+                }
+                return chain.proceed();
+            });
+        } catch (Throwable error) {
+            Log.w(TAG, "Failed to hook View.startAnimation: " + error.getClass().getSimpleName());
+        }
+
+        try {
+            Method addView = ViewGroup.class.getDeclaredMethod(
+                    "addView", View.class, int.class, ViewGroup.LayoutParams.class);
+            module.hook(addView).setId("blbhook-sweeper-viewgroup-add").intercept(chain -> {
+                if (internalMutation || Looper.myLooper() != Looper.getMainLooper()) {
+                    return chain.proceed();
+                }
+                Object selfObj = chain.getThisObject();
+                Object childObj = chain.getArg(0);
+                if (!(selfObj instanceof ViewGroup) || !(childObj instanceof View)) {
+                    return chain.proceed();
+                }
+                ViewGroup parent = (ViewGroup) selfObj;
+                View child = (View) childObj;
+                if (hasGuardedViews) {
+                    HideEntry he = guardedViews.get(child);
+                    if (he != null && he.isEffective(PurifyConfig.shared())) {
+                        boolean prev = internalMutation;
+                        internalMutation = true;
+                        try {
+                            enforceSingleHide(child, he.mode);
+                            Object lpObj = chain.getArg(2);
+                            if (he.mode == Mode.COLLAPSE_HEIGHT && lpObj instanceof ViewGroup.LayoutParams) {
+                                ViewGroup.LayoutParams argLp = (ViewGroup.LayoutParams) lpObj;
+                                argLp.height = 0;
+                                if (argLp instanceof ViewGroup.MarginLayoutParams) {
+                                    ((ViewGroup.MarginLayoutParams) argLp).topMargin = 0;
+                                    ((ViewGroup.MarginLayoutParams) argLp).bottomMargin = 0;
+                                }
+                            }
+                        } finally {
+                            internalMutation = prev;
+                        }
+                    }
+                }
+                Object res = chain.proceed();
+                if (!insideSweep && parent.isAttachedToWindow()) {
+                    View root = parent.getRootView();
+                    if (root != null && Boolean.TRUE.equals(attachedObservers.get(root))) {
+                        String pCls = parent.getClass().getName();
+                        if (!pCls.contains("RecyclerView") || !isTrackedRecyclerView(parent)) {
+                            pendingPreDrawSweep.put(root, Boolean.TRUE);
+                        }
+                    }
+                }
+                return res;
+            });
+        } catch (Throwable error) {
+            Log.w(TAG, "Failed to hook ViewGroup.addView: " + error.getClass().getSimpleName());
+        }
+    }
+
+    public void onActivityCreated(final Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        if (!isSupportedActivity(activity.getClass().getName())) {
+            return;
+        }
+        activeActivityRef = new WeakReference<Activity>(activity);
+        ensureObservers(activity);
+        sweep(activity);
     }
 
     public void onActivityVisible(final Activity activity) {
@@ -258,8 +503,7 @@ public final class ViewSweeper {
 
     /**
      * Called synchronously from {@link LayoutTracker} as soon as a watched layout finishes inflating.
-     * Collapses whole-item ad/promo RecyclerView roots before RecyclerView's first measure pass so
-     * they never flash for even 1 frame or distort scroll offsets.
+     * Collapses/hides & guards ad/promo elements before layout measure so nothing flashes for even 1 frame.
      */
     public void onWatchedLayoutInflated(View view, String layoutName) {
         if (view == null || layoutName == null || Looper.myLooper() != Looper.getMainLooper()) {
@@ -269,25 +513,107 @@ public final class ViewSweeper {
         if (!cfg.isMasterEnabled()) {
             return;
         }
+        anyUnassignedInflatePending = true;
         String collapseRule = PurifySpec.collapseRuleForWatchedLayout(layoutName);
         if (collapseRule != null) {
             if (cfg.isEffective(collapseRule)) {
-                applyImmediateHide(null, view, Mode.COLLAPSE_HEIGHT, collapseRule);
+                applyImmediateHide(null, view, Mode.COLLAPSE_HEIGHT, collapseRule, null, true);
+            }
+            return;
+        }
+        Context ctx = view.getContext();
+        if (ctx == null) {
+            return;
+        }
+        if ("sf_novel_detail_item".equals(layoutName) || "sf_bookdetail_top_layout".equals(layoutName)) {
+            if (cfg.isEffective(PurifySpec.KEY_DETAIL_HONOR_MARQUEE)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "marqueeViewBox"),
+                        Mode.GONE, PurifySpec.KEY_DETAIL_HONOR_MARQUEE, null, true);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_DETAIL_TAGS)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_DETAIL_TAGS, true,
+                        "tags_layout", "llt_bookdetail_noveltag");
+            }
+            return;
+        }
+        if ("sf_detail_info_layout".equals(layoutName)) {
+            if (cfg.isEffective(PurifySpec.KEY_DETAIL_TICKET_TIP)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "guild_yuepiao"),
+                        Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_TICKET_TIP, null, true);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_DETAIL_ACT_BANNERS)) {
+                hideImmediateIds(ctx, view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_ACT_BANNERS, true,
+                        "welfareProgressView", "memberFreeLayout");
+            }
+            if (cfg.isEffective(PurifySpec.KEY_DETAIL_TAGS)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "systags_layout"),
+                        Mode.GONE, PurifySpec.KEY_DETAIL_TAGS, null, true);
+            }
+            return;
+        }
+        if ("sf_noveldetail_base_menu_layout".equals(layoutName)) {
+            boolean hideReward = cfg.isEffective(PurifySpec.KEY_DETAIL_REWARD_CARD);
+            boolean hideTicket = cfg.isEffective(PurifySpec.KEY_DETAIL_TICKET_CARD);
+            if (hideReward && hideTicket) {
+                applyImmediateHide(null, view, Mode.COLLAPSE_HEIGHT,
+                        PurifySpec.KEY_DETAIL_REWARD_CARD, PurifySpec.KEY_DETAIL_TICKET_CARD, true);
+            } else {
+                if (hideReward) {
+                    applyImmediateHide(null, findCardByText(view, "去打赏"),
+                            Mode.GONE, PurifySpec.KEY_DETAIL_REWARD_CARD, null, true);
+                }
+                if (hideTicket) {
+                    applyImmediateHide(null, findCardByText(view, "去投票"),
+                            Mode.GONE, PurifySpec.KEY_DETAIL_TICKET_CARD, null, true);
+                }
+            }
+            return;
+        }
+        if ("dy_sf_detail_danmaku_item_layout".equals(layoutName)) {
+            if (cfg.isEffective(PurifySpec.KEY_DETAIL_SUPPORTER_TICKER)) {
+                hideImmediateIds(ctx, view, Mode.COLLAPSE_HEIGHT,
+                        PurifySpec.KEY_DETAIL_SUPPORTER_TICKER, true,
+                        "danmuku_item", "margin_view");
+            }
+            return;
+        }
+        if ("sf_activity_novel_listdetail".equals(layoutName)
+                || "dy_cn_activity_chat_novel_detail".equals(layoutName)) {
+            if (cfg.isEffective(PurifySpec.KEY_DETAIL_FLOAT_MASCOT)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_DETAIL_FLOAT_MASCOT, true,
+                        IDS_DETAIL_FLOAT_MASCOT);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_DETAIL_CARD_REWARD)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_DETAIL_CARD_REWARD, true,
+                        IDS_DETAIL_CARD_REWARD);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_DETAIL_TICKET_TIP)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "guild_yuepiao"),
+                        Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_TICKET_TIP, null, true);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_DETAIL_ACT_BANNERS)) {
+                hideImmediateIds(ctx, view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_ACT_BANNERS, true,
+                        IDS_DETAIL_ACT_BANNERS);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_DETAIL_HONOR_MARQUEE)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "marqueeViewBox"),
+                        Mode.GONE, PurifySpec.KEY_DETAIL_HONOR_MARQUEE, null, true);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_DETAIL_TAGS)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_DETAIL_TAGS, true,
+                        IDS_DETAIL_TAGS);
             }
             return;
         }
         if ("sf_item_recommend_hot_push".equals(layoutName)) {
-            Context ctx = view.getContext();
-            if (ctx == null) {
-                return;
-            }
             boolean hideTips = cfg.isEffective(PurifySpec.KEY_LIB_TIPS_BUBBLE);
             boolean hideWantLook = cfg.isEffective(PurifySpec.KEY_LIB_WANT_LOOK);
             if (hideTips || hideWantLook) {
                 View tips = HostIds.find(view, ctx, "tips_cancel");
                 if (tips != null) {
                     applyImmediateHide(null, tips, Mode.GONE,
-                            hideTips ? PurifySpec.KEY_LIB_TIPS_BUBBLE : PurifySpec.KEY_LIB_WANT_LOOK);
+                            hideTips ? PurifySpec.KEY_LIB_TIPS_BUBBLE : PurifySpec.KEY_LIB_WANT_LOOK,
+                            null, true);
                 }
             }
             if (hideWantLook) {
@@ -297,10 +623,267 @@ public final class ViewSweeper {
                     for (int i = 0; i < g.getChildCount(); i++) {
                         View c = g.getChildAt(i);
                         if (isWantLookView(c)) {
-                            applyImmediateHide(null, c, Mode.GONE, PurifySpec.KEY_LIB_WANT_LOOK);
+                            applyImmediateHide(null, c, Mode.GONE,
+                                    PurifySpec.KEY_LIB_WANT_LOOK, null, true);
                         }
                     }
                 }
+            }
+            return;
+        }
+        if ("sf_fragment_recommend_homepage".equals(layoutName)) {
+            if (cfg.isEffective(PurifySpec.KEY_LIB_QUICK_NAV)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_LIB_QUICK_NAV, true,
+                        IDS_LIB_QUICK_NAV);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_LIB_TIPS_BUBBLE)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_LIB_TIPS_BUBBLE, true,
+                        IDS_LIB_TIPS);
+            }
+            return;
+        }
+        if ("sf_fragment_library".equals(layoutName)) {
+            boolean hideTabsAll = cfg.isEffective(PurifySpec.KEY_LIB_TABS);
+            boolean hideDianya = cfg.isEffective(PurifySpec.KEY_LIB_DIANYA);
+            boolean hideSearch = cfg.isEffective(PurifySpec.KEY_LIB_SEARCH);
+            boolean hideHistory = cfg.isEffective(PurifySpec.KEY_LIB_HISTORY);
+            if (hideTabsAll && hideDianya) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "rlt_top_layout_wrap"),
+                        Mode.GONE, null, null, false);
+            } else {
+                if (hideTabsAll) {
+                    applyImmediateHide(null, HostIds.find(view, ctx, "tl_tab"),
+                            Mode.GONE, PurifySpec.KEY_LIB_TABS, null, false);
+                }
+                if (hideDianya) {
+                    applyImmediateHide(null, HostIds.find(view, ctx, "dianya_enter"),
+                            Mode.GONE, PurifySpec.KEY_LIB_DIANYA, null, true);
+                }
+            }
+            if (hideSearch) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "search_layout"),
+                        Mode.GONE, PurifySpec.KEY_LIB_SEARCH, null, true);
+            }
+            if (hideHistory) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "reader_history_icon"),
+                        Mode.GONE, PurifySpec.KEY_LIB_HISTORY, null, true);
+            }
+            if (hideTabsAll && hideDianya && hideSearch && hideHistory) {
+                hideImmediateIds(ctx, view, Mode.GONE, null, false,
+                        "rlt_title", "viewSpace", "rlt_space_layout1", "diy_main_bg", "white_margin_layout");
+            }
+            if (cfg.isEffective(PurifySpec.KEY_LIB_TIPS_BUBBLE)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_LIB_TIPS_BUBBLE, true, IDS_LIB_TIPS);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_LIB_FIRST_REG)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "firstRegRewardFlower"),
+                        Mode.GONE, PurifySpec.KEY_LIB_FIRST_REG, null, true);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_LIB_QUICK_NAV)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_LIB_QUICK_NAV, true, IDS_LIB_QUICK_NAV);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_POPUP_OVERLAY_HOST)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "pop_container"),
+                        Mode.GONE, PurifySpec.KEY_POPUP_OVERLAY_HOST, null, true);
+            }
+            return;
+        }
+        if ("sf_fragment_shelf".equals(layoutName)) {
+            boolean hideEdit = cfg.isEffective(PurifySpec.KEY_SHELF_EDIT_PUSH);
+            boolean hideWant = cfg.isEffective(PurifySpec.KEY_SHELF_WANT_LOOK);
+            boolean hideSign = cfg.isEffective(PurifySpec.KEY_SHELF_SIGN_BTN);
+            View cover = HostIds.find(view, ctx, "top_recommend_cover");
+            View want = HostIds.find(view, ctx, "wantlookLayout");
+            View sign = HostIds.find(view, ctx, "sign_container");
+            View sticky = HostIds.find(view, ctx, "stickyMarginView");
+            if (hideEdit && hideWant && hideSign) {
+                View promoRel = (cover != null && cover.getParent() instanceof View)
+                        ? (View) cover.getParent() : null;
+                if (promoRel != null) {
+                    applyImmediateHide(null, promoRel, Mode.COLLAPSE_HEIGHT, null, null, false);
+                    View promoWrap = (promoRel.getParent() instanceof View)
+                            ? (View) promoRel.getParent() : null;
+                    if (promoWrap != null
+                            && HostIds.find(promoWrap, ctx, "stickyMarginView") == null
+                            && HostIds.find(promoWrap, ctx, "pocket_scroll_layout") == null) {
+                        applyImmediateHide(null, promoWrap, Mode.COLLAPSE_HEIGHT, null, null, false);
+                    }
+                }
+                hideImmediateIds(ctx, view, Mode.GONE, null, false, IDS_SHELF_ALL_PROMO);
+                applyImmediateHide(null, sticky, Mode.COLLAPSE_HEIGHT, null, null, false);
+            } else {
+                if (hideEdit) {
+                    applyImmediateHide(null, cover, hideSign ? Mode.GONE : Mode.INVISIBLE,
+                            PurifySpec.KEY_SHELF_EDIT_PUSH, null, true);
+                    hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_SHELF_EDIT_PUSH, true,
+                            IDS_SHELF_EDIT_PUSH);
+                }
+                if (hideWant) {
+                    applyImmediateHide(null, want, Mode.GONE, PurifySpec.KEY_SHELF_WANT_LOOK, null, true);
+                }
+                if (hideSign) {
+                    applyImmediateHide(null, sign, Mode.GONE, PurifySpec.KEY_SHELF_SIGN_BTN, null, true);
+                }
+            }
+            if (cfg.isEffective(PurifySpec.KEY_SHELF_TIPS_BAR)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "layoutTips"),
+                        Mode.GONE, PurifySpec.KEY_SHELF_TIPS_BAR, null, true);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_SHELF_TOP_BG)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "top_action_bg_image_view"),
+                        Mode.INVISIBLE, PurifySpec.KEY_SHELF_TOP_BG, null, true);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_SHELF_POCKETS)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "pocket_scroll_layout"),
+                        Mode.GONE, PurifySpec.KEY_SHELF_POCKETS, null, true);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_SHELF_FILTER)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "shelfFilter"),
+                        Mode.GONE, PurifySpec.KEY_SHELF_FILTER, null, true);
+            }
+            return;
+        }
+        if ("sf_fragment_mine".equals(layoutName) || "dy_sf_fragment_mine".equals(layoutName)) {
+            if (cfg.isEffective(PurifySpec.KEY_MINE_AD_BANNER)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "adView"),
+                        Mode.GONE, PurifySpec.KEY_MINE_AD_BANNER, null, true);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_MINE_MEMBER_BANNER)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_MINE_MEMBER_BANNER, true,
+                        IDS_MINE_MEMBER_BANNER);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_MINE_LOTTERY)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "my_lottery_layout"),
+                        Mode.GONE, PurifySpec.KEY_MINE_LOTTERY, null, true);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_MINE_TIPS_ART)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_MINE_TIPS_ART, true,
+                        IDS_MINE_TIPS_ART);
+                View loginHeader = HostIds.find(view, ctx, "top_menu_login_layout");
+                if (loginHeader instanceof ViewGroup) {
+                    ViewGroup g = (ViewGroup) loginHeader;
+                    for (int i = 0; i < g.getChildCount(); i++) {
+                        View child = g.getChildAt(i);
+                        if (child != null && child.getId() == View.NO_ID && child instanceof ImageView) {
+                            applyImmediateHide(null, child, Mode.GONE, PurifySpec.KEY_MINE_TIPS_ART, null, true);
+                        }
+                    }
+                }
+            }
+            if (cfg.isEffective(PurifySpec.KEY_MINE_AWARD_ROW)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_MINE_AWARD_ROW, true,
+                        "award_layout", "fuli_line");
+            }
+            if (cfg.isEffective(PurifySpec.KEY_MINE_CHANGE_BTN)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "my_change_btn"),
+                        Mode.GONE, PurifySpec.KEY_MINE_CHANGE_BTN, null, true);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_MINE_PROMO_ROWS)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_MINE_PROMO_ROWS, true,
+                        "llt_expand_menu", "my_expand_layout");
+            }
+            return;
+        }
+        if ("sf_fragment_feed_view_page".equals(layoutName)) {
+            if (cfg.isEffective(PurifySpec.KEY_FEED_AUTHOR_REDPACKET)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "imgAuthorRedPacket"),
+                        Mode.GONE, PurifySpec.KEY_FEED_AUTHOR_REDPACKET, null, true);
+            }
+            return;
+        }
+        if ("blb_reader_fragment_reading".equals(layoutName)
+                || "blb_reader_fragment_layout_page_last".equals(layoutName)
+                || "blb_reader_fragment_layout_page_last2".equals(layoutName)
+                || "dy_blb_reader_fragment_layout_page_last".equals(layoutName)
+                || "sf_comic_reader_layout_page_last".equals(layoutName)) {
+            if (cfg.isEffective(PurifySpec.KEY_READER_SHARE_GUIDE)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_READER_SHARE_GUIDE, true,
+                        IDS_READER_SHARE_GUIDE);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_READER_FLOAT_OP)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_READER_FLOAT_OP, true,
+                        IDS_READER_FLOAT_OP);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_READER_CARD_REWARD)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_READER_CARD_REWARD, true,
+                        IDS_READER_CARD_REWARD);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_READER_END_ACT)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_READER_END_ACT, true,
+                        IDS_READER_END_ACT);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_READER_END_GOODS)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_READER_END_GOODS, true,
+                        IDS_READER_END_GOODS);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_READER_END_RECS)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_READER_END_RECS, true,
+                        IDS_READER_END_RECS);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_READER_END_SOCIAL)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_READER_END_SOCIAL, true,
+                        IDS_READER_END_SOCIAL);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_READER_END_ACTIONS)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_READER_END_ACTIONS, true,
+                        IDS_READER_END_ACTIONS);
+            }
+            return;
+        }
+        if ("sf_activity_main".equals(layoutName)
+                || "main_page".equals(layoutName)
+                || "main_page_normal".equals(layoutName)
+                || "main_page_diy".equals(layoutName)) {
+            if (cfg.isEffective(PurifySpec.KEY_POPUP_BOTTOM_BAR)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_POPUP_BOTTOM_BAR, true,
+                        "pushContainer", "shelfPushContainer");
+            }
+            if (cfg.isEffective(PurifySpec.KEY_POPUP_OVERLAY_HOST)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "pop_container"),
+                        Mode.GONE, PurifySpec.KEY_POPUP_OVERLAY_HOST, null, true);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_NAV_ENTIRE_BAR)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_NAV_ENTIRE_BAR, true,
+                        "main_tab_layout", "diy_main_tab_layout");
+            } else if (cfg.isEffective(PurifySpec.KEY_NAV_BEAUTIFY)) {
+                hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_NAV_BEAUTIFY, true,
+                        "main_tab_layout", "diy_main_tab_layout");
+            } else {
+                if (cfg.isEffective(PurifySpec.KEY_NAV_CENTER_ACT)) {
+                    hideImmediateIds(ctx, view, Mode.GONE, PurifySpec.KEY_NAV_CENTER_ACT, true,
+                            "main_center_image", "main_tab_center");
+                }
+                if (cfg.isEffective(PurifySpec.KEY_NAV_TAB_SHELF)) {
+                    applyImmediateHide(null, HostIds.find(view, ctx, "main_tab_container1"),
+                            Mode.GONE, PurifySpec.KEY_NAV_TAB_SHELF, null, true);
+                }
+                if (cfg.isEffective(PurifySpec.KEY_NAV_TAB_LIBRARY)) {
+                    applyImmediateHide(null, HostIds.find(view, ctx, "main_tab_container2"),
+                            Mode.GONE, PurifySpec.KEY_NAV_TAB_LIBRARY, null, true);
+                }
+                if (cfg.isEffective(PurifySpec.KEY_NAV_TAB_COMMUNITY)) {
+                    applyImmediateHide(null, HostIds.find(view, ctx, "main_tab_container3"),
+                            Mode.GONE, PurifySpec.KEY_NAV_TAB_COMMUNITY, null, true);
+                }
+                if (cfg.isEffective(PurifySpec.KEY_NAV_TAB_MINE)) {
+                    applyImmediateHide(null, HostIds.find(view, ctx, "main_tab_container5"),
+                            Mode.GONE, PurifySpec.KEY_NAV_TAB_MINE, null, true);
+                }
+            }
+            return;
+        }
+        if ("sf_activity_search_book_list".equals(layoutName)) {
+            if (cfg.isEffective(PurifySpec.KEY_SEARCH_HOT_KEYS)) {
+                applyImmediateHide(null, HostIds.find(view, ctx, "search_hot_layout_section"),
+                        Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_HOT_KEYS, null, true);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_SEARCH_HOT_RANKS)) {
+                hideImmediateIds(ctx, view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_HOT_RANKS, true,
+                        IDS_SEARCH_HOT_RANKS);
+            }
+            if (cfg.isEffective(PurifySpec.KEY_SEARCH_BANNERS_RECS)) {
+                hideImmediateIds(ctx, view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_BANNERS_RECS, true,
+                        IDS_SEARCH_BANNERS_RECS);
             }
         }
     }
@@ -362,7 +945,17 @@ public final class ViewSweeper {
             public boolean onPreDraw() {
                 Activity host = ref.get();
                 if (host != null && !host.isFinishing() && !host.isDestroyed()) {
-                    boolean changed = enforceActiveHides(host);
+                    boolean changed = false;
+                    if (!insideSweep && (anyUnassignedInflatePending
+                            || Boolean.TRUE.equals(pendingPreDrawSweep.remove(decor)))) {
+                        anyUnassignedInflatePending = false;
+                        pendingPreDrawSweep.remove(decor);
+                        if (sweepInternal(host)) {
+                            changed = true;
+                        }
+                    }
+                    changed |= enforceInflatedHides(host, decor, PurifyConfig.shared());
+                    changed |= enforceActiveHides(host);
                     changed |= enforceTrackedRecyclers(host);
                     enforceActiveHeaderSpacers(host);
                     enforceActiveHeightOverrides(host);
@@ -373,7 +966,7 @@ public final class ViewSweeper {
                     if (changed) {
                         Integer c = preDrawCancels.get(decor);
                         int count = c != null ? c.intValue() : 0;
-                        if (count < 2) {
+                        if (count < 3) {
                             preDrawCancels.put(decor, Integer.valueOf(count + 1));
                             return false;
                         }
@@ -517,6 +1110,9 @@ public final class ViewSweeper {
     }
 
     private void enforceLibraryStatusBar(Activity activity) {
+        if (SettingsSheet.isShowing(activity)) {
+            return;
+        }
         IdentityHashMap<View, SpacerOverride> spacers = activeHeaderSpacers.get(activity);
         if (spacers == null || spacers.isEmpty()) {
             return;
@@ -553,6 +1149,35 @@ public final class ViewSweeper {
         }
     }
 
+    private boolean enforceInflatedHides(Activity activity, View decor, PurifyConfig cfg) {
+        if (inflatedHidden.isEmpty()) {
+            return false;
+        }
+        boolean changed = false;
+        List<View> keys = new ArrayList<View>(inflatedHidden.keySet());
+        for (int i = 0; i < keys.size(); i++) {
+            View v = keys.get(i);
+            if (v == null) {
+                continue;
+            }
+            HideEntry he = inflatedHidden.get(v);
+            if (he == null) {
+                continue;
+            }
+            if (!he.isEffective(cfg)) {
+                inflatedHidden.remove(v);
+                restore(v);
+                continue;
+            }
+            if (v.isAttachedToWindow() && v.getRootView() == decor) {
+                if (enforceSingleHide(v, he.mode)) {
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
     private boolean enforceActiveHides(Activity activity) {
         IdentityHashMap<View, HideEntry> hides = activeHides.get(activity);
         if (hides == null || hides.isEmpty()) {
@@ -575,39 +1200,77 @@ public final class ViewSweeper {
     private boolean enforceSingleHide(View v, Mode mode) {
         boolean changed = false;
         int targetVis = (mode == Mode.INVISIBLE) ? View.INVISIBLE : View.GONE;
-        if (v.getVisibility() != targetVis) {
-            v.setVisibility(targetVis);
-            changed = true;
-        }
-        if (mode == Mode.COLLAPSE_HEIGHT) {
-            ViewGroup.LayoutParams lp = v.getLayoutParams();
-            if (lp != null) {
-                boolean lpChanged = false;
-                if (lp.height != 0) {
-                    lp.height = 0;
-                    lpChanged = true;
-                }
-                if (lp instanceof ViewGroup.MarginLayoutParams) {
-                    ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
-                    if (mlp.topMargin != 0) {
-                        mlp.topMargin = 0;
+        boolean prevInternal = internalMutation;
+        internalMutation = true;
+        try {
+            if (v.getAnimation() != null) {
+                v.clearAnimation();
+                changed = true;
+            }
+            if (v.getVisibility() != targetVis) {
+                v.setVisibility(targetVis);
+                changed = true;
+            }
+            if (mode == Mode.COLLAPSE_HEIGHT) {
+                ViewGroup.LayoutParams lp = v.getLayoutParams();
+                if (lp != null) {
+                    boolean lpChanged = false;
+                    if (lp.height != 0) {
+                        lp.height = 0;
                         lpChanged = true;
                     }
-                    if (mlp.bottomMargin != 0) {
-                        mlp.bottomMargin = 0;
-                        lpChanged = true;
+                    if (lp instanceof ViewGroup.MarginLayoutParams) {
+                        ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
+                        if (mlp.topMargin != 0) {
+                            mlp.topMargin = 0;
+                            lpChanged = true;
+                        }
+                        if (mlp.bottomMargin != 0) {
+                            mlp.bottomMargin = 0;
+                            lpChanged = true;
+                        }
                     }
-                }
-                if (lpChanged) {
-                    v.setLayoutParams(lp);
-                    changed = true;
+                    if (lpChanged) {
+                        v.setLayoutParams(lp);
+                        changed = true;
+                    }
                 }
             }
+        } finally {
+            internalMutation = prevInternal;
         }
         return changed;
     }
 
+    private void recordHostRequestedVisibility(View v, int requestedVis) {
+        SavedState st = savedStates.get(v);
+        if (st != null) {
+            st.visSaved = true;
+            st.visibility = requestedVis;
+        } else {
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            savedStates.put(v, new SavedState(true, requestedVis,
+                    false, lp != null ? lp.height : 0,
+                    false, 0, false, 0, false, null, false, 1f));
+        }
+    }
+
+    private void hideImmediateIds(Context ctx, View root, Mode mode,
+                                  String ruleKey, boolean guard, String... names) {
+        for (int i = 0; i < names.length; i++) {
+            View found = HostIds.find(root, ctx, names[i]);
+            if (found != null) {
+                applyImmediateHide(null, found, mode, ruleKey, null, guard);
+            }
+        }
+    }
+
     private boolean applyImmediateHide(Activity activity, View v, Mode mode, String ruleKey) {
+        return applyImmediateHide(activity, v, mode, ruleKey, null, true);
+    }
+
+    private boolean applyImmediateHide(Activity activity, View v, Mode mode,
+                                       String ruleKey, String secondRuleKey, boolean guard) {
         if (v == null) {
             return false;
         }
@@ -616,7 +1279,11 @@ public final class ViewSweeper {
         if (ruleKey != null) {
             hiddenRuleKeys.put(v, ruleKey);
         }
-        HideEntry entry = new HideEntry(mode, ruleKey);
+        HideEntry entry = new HideEntry(mode, ruleKey, secondRuleKey, guard);
+        if (guard) {
+            guardedViews.put(v, entry);
+            hasGuardedViews = true;
+        }
         if (activity != null) {
             Set<View> touched = touchedByActivity.get(activity);
             if (touched == null) {
@@ -648,6 +1315,15 @@ public final class ViewSweeper {
         set.add(rv);
     }
 
+    private boolean isTrackedRecyclerView(ViewGroup rv) {
+        for (Set<ViewGroup> set : trackedRecyclers.values()) {
+            if (set != null && set.contains(rv)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean enforceTrackedRecyclers(Activity activity) {
         Set<ViewGroup> recyclers = trackedRecyclers.get(activity);
         if (recyclers == null || recyclers.isEmpty()) {
@@ -664,6 +1340,12 @@ public final class ViewSweeper {
         boolean hideWantLook = cfg.isEffective(PurifySpec.KEY_LIB_WANT_LOOK);
         boolean hideFeedPromo = cfg.isEffective(PurifySpec.KEY_FEED_PROMO_CARDS);
         boolean hideTicker = cfg.isEffective(PurifySpec.KEY_DETAIL_SUPPORTER_TICKER);
+        boolean hideTicketTip = cfg.isEffective(PurifySpec.KEY_DETAIL_TICKET_TIP);
+        boolean hideDetailAct = cfg.isEffective(PurifySpec.KEY_DETAIL_ACT_BANNERS);
+        boolean hideDetailTags = cfg.isEffective(PurifySpec.KEY_DETAIL_TAGS);
+        boolean hideHonorMarquee = cfg.isEffective(PurifySpec.KEY_DETAIL_HONOR_MARQUEE);
+        boolean hideRewardCard = cfg.isEffective(PurifySpec.KEY_DETAIL_REWARD_CARD);
+        boolean hideTicketCard = cfg.isEffective(PurifySpec.KEY_DETAIL_TICKET_CARD);
 
         int idAdView = HostIds.id(activity, "ad_view");
         int idActImageList = HostIds.id(activity, "actImageList");
@@ -673,6 +1355,15 @@ public final class ViewSweeper {
         int idHotPushTitle = HostIds.id(activity, "hot_push_title_layout");
         int idLuckyDraw = HostIds.id(activity, "layoutLuckyDraw");
         int idDanmaku = HostIds.id(activity, "danmuku_item");
+        int idMarginView = HostIds.id(activity, "margin_view");
+        int idDyMenuTab = HostIds.id(activity, "lltMenutTab");
+        int idGuildYuepiao = HostIds.id(activity, "guild_yuepiao");
+        int idWelfareProgress = HostIds.id(activity, "welfareProgressView");
+        int idMemberFree = HostIds.id(activity, "memberFreeLayout");
+        int idSysTags = HostIds.id(activity, "systags_layout");
+        int idMarqueeBox = HostIds.id(activity, "marqueeViewBox");
+        int idTagsLayout = HostIds.id(activity, "tags_layout");
+        int idBookdetailTag = HostIds.id(activity, "llt_bookdetail_noveltag");
 
         boolean changed = false;
         for (ViewGroup rv : recyclers) {
@@ -689,16 +1380,43 @@ public final class ViewSweeper {
                 if (layout != null) {
                     String collapseRule = PurifySpec.collapseRuleForWatchedLayout(layout);
                     if (collapseRule != null) {
-                        if (cfg.isEffective(collapseRule)) {
-                            if (applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT, collapseRule)) {
-                                changed = true;
-                            }
+                        if (cfg.isEffective(collapseRule)
+                                && applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT,
+                                        collapseRule, null, true)) {
+                            changed = true;
                         }
                         continue;
                     }
                     if ("sf_item_recommend_hot_push".equals(layout)) {
                         if (enforceHotPushChild(activity, child, idTipsCancel, idHotPushTitle,
                                 hideTips, hideWantLook)) {
+                            changed = true;
+                        }
+                        continue;
+                    }
+                    if ("sf_detail_info_layout".equals(layout)) {
+                        if (enforceDetailInfoChild(activity, child, idGuildYuepiao, idWelfareProgress,
+                                idMemberFree, idSysTags, hideTicketTip, hideDetailAct, hideDetailTags)) {
+                            changed = true;
+                        }
+                        continue;
+                    }
+                    if ("sf_novel_detail_item".equals(layout)
+                            || "sf_bookdetail_top_layout".equals(layout)) {
+                        if (enforceDetailTopChild(activity, child, idMarqueeBox, idTagsLayout,
+                                idBookdetailTag, hideHonorMarquee, hideDetailTags)) {
+                            changed = true;
+                        }
+                        continue;
+                    }
+                    if ("sf_noveldetail_base_menu_layout".equals(layout)) {
+                        if (enforceDetailBaseMenuChild(activity, child, hideRewardCard, hideTicketCard)) {
+                            changed = true;
+                        }
+                        continue;
+                    }
+                    if ("dy_sf_detail_danmaku_item_layout".equals(layout)) {
+                        if (hideTicker && enforceDyDanmakuChild(activity, child, idDanmaku, idMarginView)) {
                             changed = true;
                         }
                         continue;
@@ -710,32 +1428,54 @@ public final class ViewSweeper {
                 if (idAdView != 0 && child.findViewById(idAdView) != null) {
                     hasKnownPromo = true;
                     if (hideCarousel && applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT,
-                            PurifySpec.KEY_LIB_CAROUSEL)) {
+                            PurifySpec.KEY_LIB_CAROUSEL, null, true)) {
                         changed = true;
                     }
                 } else if ((idActImageList != 0 && child.findViewById(idActImageList) != null)
                         || (idContestsTitle != 0 && child.findViewById(idContestsTitle) != null)) {
                     hasKnownPromo = true;
                     if (hideAct && applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT,
-                            PurifySpec.KEY_LIB_ACT_BANNER)) {
+                            PurifySpec.KEY_LIB_ACT_BANNER, null, true)) {
                         changed = true;
                     }
                 } else if (idSysTagsSec != 0 && child.findViewById(idSysTagsSec) != null) {
                     hasKnownPromo = true;
                     if (hideTags && applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT,
-                            PurifySpec.KEY_LIB_HOT_TAGS)) {
+                            PurifySpec.KEY_LIB_HOT_TAGS, null, true)) {
                         changed = true;
                     }
                 } else if (idLuckyDraw != 0 && child.findViewById(idLuckyDraw) != null) {
                     hasKnownPromo = true;
                     if (hideFeedPromo && applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT,
-                            PurifySpec.KEY_FEED_PROMO_CARDS)) {
+                            PurifySpec.KEY_FEED_PROMO_CARDS, null, true)) {
                         changed = true;
                     }
                 } else if (idDanmaku != 0 && child.findViewById(idDanmaku) != null) {
                     hasKnownPromo = true;
-                    if (hideTicker && applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT,
-                            PurifySpec.KEY_DETAIL_SUPPORTER_TICKER)) {
+                    if (hideTicker) {
+                        if (idDyMenuTab != 0 && child.findViewById(idDyMenuTab) != null) {
+                            if (enforceDyDanmakuChild(activity, child, idDanmaku, idMarginView)) {
+                                changed = true;
+                            }
+                        } else if (applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT,
+                                PurifySpec.KEY_DETAIL_SUPPORTER_TICKER, null, true)) {
+                            changed = true;
+                        }
+                    }
+                } else if ((idGuildYuepiao != 0 && child.findViewById(idGuildYuepiao) != null)
+                        || (idWelfareProgress != 0 && child.findViewById(idWelfareProgress) != null)
+                        || (idMemberFree != 0 && child.findViewById(idMemberFree) != null)) {
+                    hasKnownPromo = true;
+                    if (enforceDetailInfoChild(activity, child, idGuildYuepiao, idWelfareProgress,
+                            idMemberFree, idSysTags, hideTicketTip, hideDetailAct, hideDetailTags)) {
+                        changed = true;
+                    }
+                } else if ((idMarqueeBox != 0 && child.findViewById(idMarqueeBox) != null)
+                        || (idTagsLayout != 0 && child.findViewById(idTagsLayout) != null)
+                        || (idBookdetailTag != 0 && child.findViewById(idBookdetailTag) != null)) {
+                    hasKnownPromo = true;
+                    if (enforceDetailTopChild(activity, child, idMarqueeBox, idTagsLayout,
+                            idBookdetailTag, hideHonorMarquee, hideDetailTags)) {
                         changed = true;
                     }
                 } else if ((idTipsCancel != 0 && child.findViewById(idTipsCancel) != null)
@@ -743,6 +1483,13 @@ public final class ViewSweeper {
                     hasKnownPromo = true;
                     if (enforceHotPushChild(activity, child, idTipsCancel, idHotPushTitle,
                             hideTips, hideWantLook)) {
+                        changed = true;
+                    }
+                } else if ((hideRewardCard || hideTicketCard)
+                        && child instanceof ViewGroup && ((ViewGroup) child).getChildCount() <= 8
+                        && subtreeContainsAnyText(child, "去打赏", "去投票")) {
+                    hasKnownPromo = true;
+                    if (enforceDetailBaseMenuChild(activity, child, hideRewardCard, hideTicketCard)) {
                         changed = true;
                     }
                 }
@@ -754,6 +1501,94 @@ public final class ViewSweeper {
         return changed;
     }
 
+    private boolean enforceDetailInfoChild(Activity activity, View child,
+                                           int idGuildYuepiao, int idWelfareProgress,
+                                           int idMemberFree, int idSysTags,
+                                           boolean hideTicketTip, boolean hideDetailAct,
+                                           boolean hideDetailTags) {
+        boolean changed = false;
+        if (hideTicketTip && idGuildYuepiao != 0) {
+            if (applyImmediateHide(activity, child.findViewById(idGuildYuepiao),
+                    Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_TICKET_TIP, null, true)) {
+                changed = true;
+            }
+        }
+        if (hideDetailAct) {
+            if (idWelfareProgress != 0 && applyImmediateHide(activity,
+                    child.findViewById(idWelfareProgress), Mode.COLLAPSE_HEIGHT,
+                    PurifySpec.KEY_DETAIL_ACT_BANNERS, null, true)) {
+                changed = true;
+            }
+            if (idMemberFree != 0 && applyImmediateHide(activity,
+                    child.findViewById(idMemberFree), Mode.COLLAPSE_HEIGHT,
+                    PurifySpec.KEY_DETAIL_ACT_BANNERS, null, true)) {
+                changed = true;
+            }
+        }
+        if (hideDetailTags && idSysTags != 0) {
+            if (applyImmediateHide(activity, child.findViewById(idSysTags),
+                    Mode.GONE, PurifySpec.KEY_DETAIL_TAGS, null, true)) {
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private boolean enforceDetailTopChild(Activity activity, View child,
+                                          int idMarqueeBox, int idTagsLayout, int idBookdetailTag,
+                                          boolean hideHonorMarquee, boolean hideDetailTags) {
+        boolean changed = false;
+        if (hideHonorMarquee && idMarqueeBox != 0) {
+            if (applyImmediateHide(activity, child.findViewById(idMarqueeBox),
+                    Mode.GONE, PurifySpec.KEY_DETAIL_HONOR_MARQUEE, null, true)) {
+                changed = true;
+            }
+        }
+        if (hideDetailTags) {
+            if (idTagsLayout != 0 && applyImmediateHide(activity,
+                    child.findViewById(idTagsLayout), Mode.GONE, PurifySpec.KEY_DETAIL_TAGS, null, true)) {
+                changed = true;
+            }
+            if (idBookdetailTag != 0 && applyImmediateHide(activity,
+                    child.findViewById(idBookdetailTag), Mode.GONE, PurifySpec.KEY_DETAIL_TAGS, null, true)) {
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private boolean enforceDetailBaseMenuChild(Activity activity, View child,
+                                               boolean hideReward, boolean hideTicket) {
+        if (hideReward && hideTicket) {
+            return applyImmediateHide(activity, child, Mode.COLLAPSE_HEIGHT,
+                    PurifySpec.KEY_DETAIL_REWARD_CARD, PurifySpec.KEY_DETAIL_TICKET_CARD, true);
+        }
+        boolean changed = false;
+        if (hideReward && applyImmediateHide(activity, findCardByText(child, "去打赏"),
+                Mode.GONE, PurifySpec.KEY_DETAIL_REWARD_CARD, null, true)) {
+            changed = true;
+        }
+        if (hideTicket && applyImmediateHide(activity, findCardByText(child, "去投票"),
+                Mode.GONE, PurifySpec.KEY_DETAIL_TICKET_CARD, null, true)) {
+            changed = true;
+        }
+        return changed;
+    }
+
+    private boolean enforceDyDanmakuChild(Activity activity, View child,
+                                          int idDanmaku, int idMarginView) {
+        boolean changed = false;
+        if (idDanmaku != 0 && applyImmediateHide(activity, child.findViewById(idDanmaku),
+                Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_SUPPORTER_TICKER, null, true)) {
+            changed = true;
+        }
+        if (idMarginView != 0 && applyImmediateHide(activity, child.findViewById(idMarginView),
+                Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_SUPPORTER_TICKER, null, true)) {
+            changed = true;
+        }
+        return changed;
+    }
+
     private boolean enforceHotPushChild(Activity activity, View child, int idTipsCancel,
                                         int idHotPushTitle, boolean hideTips, boolean hideWantLook) {
         boolean changed = false;
@@ -761,7 +1596,7 @@ public final class ViewSweeper {
             View tips = (idTipsCancel != 0) ? child.findViewById(idTipsCancel) : null;
             if (tips != null) {
                 String rk = hideTips ? PurifySpec.KEY_LIB_TIPS_BUBBLE : PurifySpec.KEY_LIB_WANT_LOOK;
-                if (applyImmediateHide(activity, tips, Mode.GONE, rk)) {
+                if (applyImmediateHide(activity, tips, Mode.GONE, rk, null, true)) {
                     changed = true;
                 }
             }
@@ -773,7 +1608,8 @@ public final class ViewSweeper {
                 for (int j = 0; j < g.getChildCount(); j++) {
                     View c = g.getChildAt(j);
                     if (isWantLookView(c)) {
-                        if (applyImmediateHide(activity, c, Mode.GONE, PurifySpec.KEY_LIB_WANT_LOOK)) {
+                        if (applyImmediateHide(activity, c, Mode.GONE,
+                                PurifySpec.KEY_LIB_WANT_LOOK, null, true)) {
                             changed = true;
                         }
                     }
@@ -814,14 +1650,20 @@ public final class ViewSweeper {
     }
 
     public void sweep(Activity activity) {
+        sweepInternal(activity);
+    }
+
+    private boolean sweepInternal(Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
-            return;
+            return false;
         }
         Window window = activity.getWindow();
         View decor = window != null ? window.getDecorView() : null;
         if (decor == null) {
-            return;
+            return false;
         }
+        boolean prevInside = insideSweep;
+        insideSweep = true;
         try {
             Plan plan = new Plan();
             PurifyConfig cfg = PurifyConfig.shared();
@@ -837,41 +1679,49 @@ public final class ViewSweeper {
                     planSearchActivity(activity, decor, cfg, plan);
                 }
             }
-            applyPlan(activity, plan, cfg);
+            return applyPlan(activity, plan, cfg);
         } catch (Throwable error) {
             Log.w(TAG, "View sweep failed: " + error.getClass().getSimpleName());
+            return false;
+        } finally {
+            insideSweep = prevInside;
         }
     }
 
     private void planMainActivity(Activity ctx, View decor, PurifyConfig cfg, Plan plan) {
         // 1. Bottom navigation bar & bottom floating promo bars & overlay host
         if (cfg.isEffective(PurifySpec.KEY_POPUP_BOTTOM_BAR)) {
-            plan.hide(HostIds.find(decor, ctx, "pushContainer"), Mode.GONE);
-            plan.hide(HostIds.find(decor, ctx, "shelfPushContainer"), Mode.GONE);
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_POPUP_BOTTOM_BAR, true,
+                    "pushContainer", "shelfPushContainer");
         }
         if (cfg.isEffective(PurifySpec.KEY_POPUP_OVERLAY_HOST)) {
-            plan.hide(HostIds.find(decor, ctx, "pop_container"), Mode.GONE);
+            plan.hideGuarded(HostIds.find(decor, ctx, "pop_container"),
+                    Mode.GONE, PurifySpec.KEY_POPUP_OVERLAY_HOST);
         }
         if (cfg.isEffective(PurifySpec.KEY_NAV_ENTIRE_BAR)) {
-            plan.hide(HostIds.find(decor, ctx, "main_tab_layout"), Mode.GONE);
-            plan.hide(HostIds.find(decor, ctx, "diy_main_tab_layout"), Mode.GONE);
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_NAV_ENTIRE_BAR, true,
+                    "main_tab_layout", "diy_main_tab_layout");
             plan.zeroBottomMargin(HostIds.find(decor, ctx, "flContentContainer"));
         } else {
             if (cfg.isEffective(PurifySpec.KEY_NAV_CENTER_ACT)) {
-                plan.hide(HostIds.find(decor, ctx, "main_center_image"), Mode.GONE);
-                plan.hide(HostIds.find(decor, ctx, "main_tab_center"), Mode.GONE);
+                hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_NAV_CENTER_ACT, true,
+                        "main_center_image", "main_tab_center");
             }
             if (cfg.isEffective(PurifySpec.KEY_NAV_TAB_SHELF)) {
-                plan.hide(HostIds.find(decor, ctx, "main_tab_container1"), Mode.GONE);
+                plan.hideGuarded(HostIds.find(decor, ctx, "main_tab_container1"),
+                        Mode.GONE, PurifySpec.KEY_NAV_TAB_SHELF);
             }
             if (cfg.isEffective(PurifySpec.KEY_NAV_TAB_LIBRARY)) {
-                plan.hide(HostIds.find(decor, ctx, "main_tab_container2"), Mode.GONE);
+                plan.hideGuarded(HostIds.find(decor, ctx, "main_tab_container2"),
+                        Mode.GONE, PurifySpec.KEY_NAV_TAB_LIBRARY);
             }
             if (cfg.isEffective(PurifySpec.KEY_NAV_TAB_COMMUNITY)) {
-                plan.hide(HostIds.find(decor, ctx, "main_tab_container3"), Mode.GONE);
+                plan.hideGuarded(HostIds.find(decor, ctx, "main_tab_container3"),
+                        Mode.GONE, PurifySpec.KEY_NAV_TAB_COMMUNITY);
             }
             if (cfg.isEffective(PurifySpec.KEY_NAV_TAB_MINE)) {
-                plan.hide(HostIds.find(decor, ctx, "main_tab_container5"), Mode.GONE);
+                plan.hideGuarded(HostIds.find(decor, ctx, "main_tab_container5"),
+                        Mode.GONE, PurifySpec.KEY_NAV_TAB_MINE);
             }
         }
 
@@ -946,37 +1796,39 @@ public final class ViewSweeper {
                     plan.hide(promoWrap, Mode.COLLAPSE_HEIGHT);
                 }
             }
-            hideIds(ctx, shelfRoot, plan, Mode.GONE,
-                    "top_recommend_cover", "tvPush", "push_edit_cmt", "push_editor_cmt_content",
-                    "push_novel_name", "push_novel_name2", "wantlookLayout", "sign_container");
+            hideIds(ctx, shelfRoot, plan, Mode.GONE, null, false, IDS_SHELF_ALL_PROMO);
             plan.hide(want, Mode.GONE);
             plan.hide(sign, Mode.GONE);
             plan.hide(sticky, Mode.COLLAPSE_HEIGHT);
         } else {
             if (hideEdit) {
-                plan.hide(cover, hideSign ? Mode.GONE : Mode.INVISIBLE);
-                hideIds(ctx, shelfRoot, plan, Mode.GONE,
-                        "tvPush", "push_edit_cmt", "push_editor_cmt_content",
-                        "push_novel_name", "push_novel_name2");
+                plan.hideGuarded(cover, hideSign ? Mode.GONE : Mode.INVISIBLE,
+                        PurifySpec.KEY_SHELF_EDIT_PUSH);
+                hideIds(ctx, shelfRoot, plan, Mode.GONE, PurifySpec.KEY_SHELF_EDIT_PUSH, true,
+                        IDS_SHELF_EDIT_PUSH);
             }
             if (hideWant) {
-                plan.hide(want, Mode.GONE);
+                plan.hideGuarded(want, Mode.GONE, PurifySpec.KEY_SHELF_WANT_LOOK);
             }
             if (hideSign) {
-                plan.hide(sign, Mode.GONE);
+                plan.hideGuarded(sign, Mode.GONE, PurifySpec.KEY_SHELF_SIGN_BTN);
             }
         }
         if (cfg.isEffective(PurifySpec.KEY_SHELF_TIPS_BAR)) {
-            plan.hide(HostIds.find(shelfRoot, ctx, "layoutTips"), Mode.GONE);
+            plan.hideGuarded(HostIds.find(shelfRoot, ctx, "layoutTips"),
+                    Mode.GONE, PurifySpec.KEY_SHELF_TIPS_BAR);
         }
         if (cfg.isEffective(PurifySpec.KEY_SHELF_TOP_BG)) {
-            plan.hide(HostIds.find(shelfRoot, ctx, "top_action_bg_image_view"), Mode.INVISIBLE);
+            plan.hideGuarded(HostIds.find(shelfRoot, ctx, "top_action_bg_image_view"),
+                    Mode.INVISIBLE, PurifySpec.KEY_SHELF_TOP_BG);
         }
         if (cfg.isEffective(PurifySpec.KEY_SHELF_POCKETS)) {
-            plan.hide(HostIds.find(shelfRoot, ctx, "pocket_scroll_layout"), Mode.GONE);
+            plan.hideGuarded(HostIds.find(shelfRoot, ctx, "pocket_scroll_layout"),
+                    Mode.GONE, PurifySpec.KEY_SHELF_POCKETS);
         }
         if (cfg.isEffective(PurifySpec.KEY_SHELF_FILTER)) {
-            plan.hide(HostIds.find(shelfRoot, ctx, "shelfFilter"), Mode.GONE);
+            plan.hideGuarded(HostIds.find(shelfRoot, ctx, "shelfFilter"),
+                    Mode.GONE, PurifySpec.KEY_SHELF_FILTER);
         }
     }
 
@@ -1035,34 +1887,39 @@ public final class ViewSweeper {
             plan.hide(HostIds.find(libRoot, ctx, "rlt_top_layout_wrap"), Mode.GONE);
         } else {
             if (effectiveHideTabs) {
-                plan.hide(tlTab, Mode.GONE);
+                plan.hide(tlTab, Mode.GONE, PurifySpec.KEY_LIB_TABS);
             }
             if (hideDianya) {
-                plan.hide(HostIds.find(libRoot, ctx, "dianya_enter"), Mode.GONE);
+                plan.hideGuarded(HostIds.find(libRoot, ctx, "dianya_enter"),
+                        Mode.GONE, PurifySpec.KEY_LIB_DIANYA);
             }
         }
         if (hideSearch) {
-            plan.hide(HostIds.find(libRoot, ctx, "search_layout"), Mode.GONE);
+            plan.hideGuarded(HostIds.find(libRoot, ctx, "search_layout"),
+                    Mode.GONE, PurifySpec.KEY_LIB_SEARCH);
         }
         if (hideHistory) {
-            plan.hide(HostIds.find(libRoot, ctx, "reader_history_icon"), Mode.GONE);
+            plan.hideGuarded(HostIds.find(libRoot, ctx, "reader_history_icon"),
+                    Mode.GONE, PurifySpec.KEY_LIB_HISTORY);
         }
         if (hideAllTop) {
-            hideIds(ctx, libRoot, plan, Mode.GONE,
+            hideIds(ctx, libRoot, plan, Mode.GONE, null, false,
                     "rlt_title", "viewSpace", "rlt_space_layout1", "diy_main_bg", "white_margin_layout");
         }
 
         if (cfg.isEffective(PurifySpec.KEY_LIB_TIPS_BUBBLE)) {
-            hideIds(ctx, libRoot, plan, Mode.GONE, "announcementView", "guild_shuku_chat_tip");
+            hideIds(ctx, libRoot, plan, Mode.GONE, PurifySpec.KEY_LIB_TIPS_BUBBLE, true, IDS_LIB_TIPS);
         }
         if (cfg.isEffective(PurifySpec.KEY_LIB_FIRST_REG)) {
-            plan.hide(HostIds.find(libRoot, ctx, "firstRegRewardFlower"), Mode.GONE);
+            plan.hideGuarded(HostIds.find(libRoot, ctx, "firstRegRewardFlower"),
+                    Mode.GONE, PurifySpec.KEY_LIB_FIRST_REG);
         }
         if (cfg.isEffective(PurifySpec.KEY_LIB_QUICK_NAV)) {
-            hideIds(ctx, libRoot, plan, Mode.GONE, "action_to_list_content", "llt_info_head_action_layout");
+            hideIds(ctx, libRoot, plan, Mode.GONE, PurifySpec.KEY_LIB_QUICK_NAV, true, IDS_LIB_QUICK_NAV);
         }
         if (cfg.isEffective(PurifySpec.KEY_POPUP_OVERLAY_HOST)) {
-            plan.hide(HostIds.find(libRoot, ctx, "pop_container"), Mode.GONE);
+            plan.hideGuarded(HostIds.find(libRoot, ctx, "pop_container"),
+                    Mode.GONE, PurifySpec.KEY_POPUP_OVERLAY_HOST);
         }
 
         final boolean hideCarousel = cfg.isEffective(PurifySpec.KEY_LIB_CAROUSEL);
@@ -1074,7 +1931,7 @@ public final class ViewSweeper {
                 float density = ctx.getResources().getDisplayMetrics().density;
                 float backdropElevation = density * 4f;
                 plan.headerSpacer(rltSpace, headerHeight, night, backdropElevation);
-                hideIds(ctx, libRoot, plan, Mode.GONE,
+                hideIds(ctx, libRoot, plan, Mode.GONE, PurifySpec.KEY_LIB_CAROUSEL, false,
                         "nomal_status_bar", "viewSpace", "diy_main_bg", "white_margin_layout");
                 View scrollBackdrop = HostIds.find(libRoot, ctx, "rlt_space_layout1");
                 plan.headerSpacer(scrollBackdrop, headerHeight, night, backdropElevation);
@@ -1119,24 +1976,27 @@ public final class ViewSweeper {
                 if (layout != null) {
                     String collapseRule = PurifySpec.collapseRuleForWatchedLayout(layout);
                     if (collapseRule != null && cfg.isEffective(collapseRule)) {
-                        plan.hide(view, Mode.COLLAPSE_HEIGHT, collapseRule);
+                        plan.hideGuarded(view, Mode.COLLAPSE_HEIGHT, collapseRule);
                         return;
                     }
                 }
                 if (hideWantLook && isWantLookView(view)) {
-                    plan.hide(view, Mode.GONE, PurifySpec.KEY_LIB_WANT_LOOK);
+                    plan.hideGuarded(view, Mode.GONE, PurifySpec.KEY_LIB_WANT_LOOK);
                     return;
                 }
                 int vid = view.getId();
                 if (vid != View.NO_ID) {
                     if (hideCarousel && vid == idAdView) {
-                        plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_LIB_CAROUSEL);
+                        plan.hideGuarded(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT,
+                                PurifySpec.KEY_LIB_CAROUSEL);
                     } else if (hideAct && (vid == idActImageList || vid == idContestsTitle)) {
-                        plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_LIB_ACT_BANNER);
+                        plan.hideGuarded(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT,
+                                PurifySpec.KEY_LIB_ACT_BANNER);
                     } else if (hideTags && vid == idSysTagsSec) {
-                        plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_LIB_HOT_TAGS);
+                        plan.hideGuarded(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT,
+                                PurifySpec.KEY_LIB_HOT_TAGS);
                     } else if ((hideTips || hideWantLook) && vid == idTipsCancel) {
-                        plan.hide(view, Mode.GONE,
+                        plan.hideGuarded(view, Mode.GONE,
                                 hideTips ? PurifySpec.KEY_LIB_TIPS_BUBBLE : PurifySpec.KEY_LIB_WANT_LOOK);
                     }
                 }
@@ -1239,17 +2099,20 @@ public final class ViewSweeper {
 
     private void planMine(Context ctx, View mineRoot, PurifyConfig cfg, Plan plan) {
         if (cfg.isEffective(PurifySpec.KEY_MINE_AD_BANNER)) {
-            plan.hide(HostIds.find(mineRoot, ctx, "adView"), Mode.GONE);
+            plan.hideGuarded(HostIds.find(mineRoot, ctx, "adView"),
+                    Mode.GONE, PurifySpec.KEY_MINE_AD_BANNER);
         }
         if (cfg.isEffective(PurifySpec.KEY_MINE_MEMBER_BANNER)) {
-            hideIds(ctx, mineRoot, plan, Mode.GONE, "memberBenefitsLayout", "layout_member_banner");
+            hideIds(ctx, mineRoot, plan, Mode.GONE, PurifySpec.KEY_MINE_MEMBER_BANNER, true,
+                    IDS_MINE_MEMBER_BANNER);
         }
         if (cfg.isEffective(PurifySpec.KEY_MINE_LOTTERY)) {
-            plan.hide(HostIds.find(mineRoot, ctx, "my_lottery_layout"), Mode.GONE);
+            plan.hideGuarded(HostIds.find(mineRoot, ctx, "my_lottery_layout"),
+                    Mode.GONE, PurifySpec.KEY_MINE_LOTTERY);
         }
         if (cfg.isEffective(PurifySpec.KEY_MINE_TIPS_ART)) {
-            hideIds(ctx, mineRoot, plan, Mode.GONE, "prop_list_tips_img", "gold_mall_tips_img",
-                    "mall_has_new_tips_icon");
+            hideIds(ctx, mineRoot, plan, Mode.GONE, PurifySpec.KEY_MINE_TIPS_ART, true,
+                    IDS_MINE_TIPS_ART);
             // Anonymous direct ImageView child of top_menu_login_layout is ic_growup_intro (全新等级体系气泡)
             View loginHeader = HostIds.find(mineRoot, ctx, "top_menu_login_layout");
             if (loginHeader instanceof ViewGroup) {
@@ -1258,24 +2121,25 @@ public final class ViewSweeper {
                     View child = g.getChildAt(i);
                     if (child != null && child.getId() == View.NO_ID
                             && child instanceof ImageView) {
-                        plan.hide(child, Mode.GONE);
+                        plan.hideGuarded(child, Mode.GONE, PurifySpec.KEY_MINE_TIPS_ART);
                     }
                 }
             }
         }
         if (cfg.isEffective(PurifySpec.KEY_MINE_AWARD_ROW)) {
-            plan.hide(HostIds.find(mineRoot, ctx, "award_layout"), Mode.GONE);
-            plan.hide(HostIds.find(mineRoot, ctx, "fuli_line"), Mode.GONE);
+            hideIds(ctx, mineRoot, plan, Mode.GONE, PurifySpec.KEY_MINE_AWARD_ROW, true,
+                    "award_layout", "fuli_line");
         }
         if (cfg.isEffective(PurifySpec.KEY_MINE_CHANGE_BTN)) {
-            plan.hide(HostIds.find(mineRoot, ctx, "my_change_btn"), Mode.GONE);
+            plan.hideGuarded(HostIds.find(mineRoot, ctx, "my_change_btn"),
+                    Mode.GONE, PurifySpec.KEY_MINE_CHANGE_BTN);
         }
         if (cfg.isEffective(PurifySpec.KEY_MINE_PROMO_ROWS)) {
-            plan.hide(HostIds.find(mineRoot, ctx, "llt_expand_menu"), Mode.GONE);
-            plan.hide(HostIds.find(mineRoot, ctx, "my_expand_layout"), Mode.GONE);
+            hideIds(ctx, mineRoot, plan, Mode.GONE, PurifySpec.KEY_MINE_PROMO_ROWS, true,
+                    "llt_expand_menu", "my_expand_layout");
             View awardLayout = HostIds.find(mineRoot, ctx, "award_layout");
             if (awardLayout != null && subtreeContainsAnyText(awardLayout, "无限冒险大陆", "萌神大赛")) {
-                plan.hide(awardLayout, Mode.GONE);
+                plan.hide(awardLayout, Mode.GONE, PurifySpec.KEY_MINE_PROMO_ROWS);
             }
         }
     }
@@ -1301,17 +2165,18 @@ public final class ViewSweeper {
                 String layout = LayoutTracker.layoutOf(view);
                 if (hidePromo && ("sf_feed_lucky_draw_item".equals(layout)
                         || "sf_item_feed_big_reward".equals(layout))) {
-                    plan.hide(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_FEED_PROMO_CARDS);
+                    plan.hideGuarded(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_FEED_PROMO_CARDS);
                     return;
                 }
                 int vid = view.getId();
                 if (vid != View.NO_ID) {
                     if (hidePromo && (vid == idBanner || vid == idBigReward)) {
-                        plan.hide(view, Mode.GONE, PurifySpec.KEY_FEED_PROMO_CARDS);
+                        plan.hideGuarded(view, Mode.GONE, PurifySpec.KEY_FEED_PROMO_CARDS);
                     } else if (hidePromo && vid == idLuckyDraw) {
-                        plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_FEED_PROMO_CARDS);
+                        plan.hideGuarded(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT,
+                                PurifySpec.KEY_FEED_PROMO_CARDS);
                     } else if (hideHotTopics && vid == idHotTopic) {
-                        plan.hide(view, Mode.GONE, PurifySpec.KEY_FEED_HOT_TOPICS);
+                        plan.hideGuarded(view, Mode.GONE, PurifySpec.KEY_FEED_HOT_TOPICS);
                     }
                 }
             }
@@ -1319,32 +2184,50 @@ public final class ViewSweeper {
     }
 
     private void planDetailActivity(Activity ctx, View decor, PurifyConfig cfg, final Plan plan) {
-        if (cfg.isEffective(PurifySpec.KEY_DETAIL_FLOAT_MASCOT)) {
-            hideIds(ctx, decor, plan, Mode.GONE,
-                    "viewSwitcher", "layoutPushFlower", "webPushFlower", "webFlower");
+        final boolean hideFloatMascot = cfg.isEffective(PurifySpec.KEY_DETAIL_FLOAT_MASCOT);
+        final boolean hideTicketTip = cfg.isEffective(PurifySpec.KEY_DETAIL_TICKET_TIP);
+        final boolean hideActBanners = cfg.isEffective(PurifySpec.KEY_DETAIL_ACT_BANNERS);
+        final boolean hideCardReward = cfg.isEffective(PurifySpec.KEY_DETAIL_CARD_REWARD);
+        final boolean hideHonorMarquee = cfg.isEffective(PurifySpec.KEY_DETAIL_HONOR_MARQUEE);
+        final boolean hideTags = cfg.isEffective(PurifySpec.KEY_DETAIL_TAGS);
+
+        if (hideFloatMascot) {
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_DETAIL_FLOAT_MASCOT, true,
+                    IDS_DETAIL_FLOAT_MASCOT);
         }
-        if (cfg.isEffective(PurifySpec.KEY_DETAIL_TICKET_TIP)) {
-            plan.hide(HostIds.find(decor, ctx, "guild_yuepiao"), Mode.GONE);
+        if (hideTicketTip) {
+            plan.hideGuarded(HostIds.find(decor, ctx, "guild_yuepiao"),
+                    Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_TICKET_TIP);
         }
-        if (cfg.isEffective(PurifySpec.KEY_DETAIL_ACT_BANNERS)) {
-            hideIds(ctx, decor, plan, Mode.COLLAPSE_HEIGHT,
-                    "act_pushes_layout", "welfareProgressView", "memberFreeLayout");
+        if (hideActBanners) {
+            hideIds(ctx, decor, plan, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_ACT_BANNERS, true,
+                    IDS_DETAIL_ACT_BANNERS);
         }
-        if (cfg.isEffective(PurifySpec.KEY_DETAIL_CARD_REWARD)) {
-            hideIds(ctx, decor, plan, Mode.GONE, "card_reward_layout", "tv_discount_tip");
+        if (hideCardReward) {
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_DETAIL_CARD_REWARD, true,
+                    IDS_DETAIL_CARD_REWARD);
         }
-        if (cfg.isEffective(PurifySpec.KEY_DETAIL_HONOR_MARQUEE)) {
-            plan.hide(HostIds.find(decor, ctx, "marqueeViewBox"), Mode.GONE);
+        if (hideHonorMarquee) {
+            plan.hideGuarded(HostIds.find(decor, ctx, "marqueeViewBox"),
+                    Mode.GONE, PurifySpec.KEY_DETAIL_HONOR_MARQUEE);
         }
-        if (cfg.isEffective(PurifySpec.KEY_DETAIL_TAGS)) {
-            hideIds(ctx, decor, plan, Mode.GONE,
-                    "systags_layout", "tags_layout", "llt_bookdetail_noveltag");
+        if (hideTags) {
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_DETAIL_TAGS, true, IDS_DETAIL_TAGS);
         }
 
         final boolean hideRewardCard = cfg.isEffective(PurifySpec.KEY_DETAIL_REWARD_CARD);
         final boolean hideTicketCard = cfg.isEffective(PurifySpec.KEY_DETAIL_TICKET_CARD);
         final boolean hideTicker = cfg.isEffective(PurifySpec.KEY_DETAIL_SUPPORTER_TICKER);
         final int idDanmaku = HostIds.id(ctx, "danmuku_item");
+        final int idMarginView = HostIds.id(ctx, "margin_view");
+        final int idGuildYuepiao = HostIds.id(ctx, "guild_yuepiao");
+        final int idWelfareProgress = HostIds.id(ctx, "welfareProgressView");
+        final int idMemberFree = HostIds.id(ctx, "memberFreeLayout");
+        final int idActPushes = HostIds.id(ctx, "act_pushes_layout");
+        final int idMarqueeBox = HostIds.id(ctx, "marqueeViewBox");
+        final int idSysTags = HostIds.id(ctx, "systags_layout");
+        final int idTagsLayout = HostIds.id(ctx, "tags_layout");
+        final int idBookdetailTag = HostIds.id(ctx, "llt_bookdetail_noveltag");
 
         walkTree(decor, new NodeVisitor() {
             @Override
@@ -1354,17 +2237,55 @@ public final class ViewSweeper {
                 }
                 String layout = LayoutTracker.layoutOf(view);
                 if (hideTicker && "sf_detail_danmaku_item_layout".equals(layout)) {
-                    plan.hide(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_SUPPORTER_TICKER);
+                    plan.hideGuarded(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_SUPPORTER_TICKER);
                     return;
                 }
-                if (hideTicker && view.getId() != View.NO_ID && view.getId() == idDanmaku) {
-                    plan.hide(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT,
-                            PurifySpec.KEY_DETAIL_SUPPORTER_TICKER);
+                if (hideTicker && "dy_sf_detail_danmaku_item_layout".equals(layout)) {
+                    if (idDanmaku != 0) {
+                        plan.hideGuarded(view.findViewById(idDanmaku), Mode.COLLAPSE_HEIGHT,
+                                PurifySpec.KEY_DETAIL_SUPPORTER_TICKER);
+                    }
+                    if (idMarginView != 0) {
+                        plan.hideGuarded(view.findViewById(idMarginView), Mode.COLLAPSE_HEIGHT,
+                                PurifySpec.KEY_DETAIL_SUPPORTER_TICKER);
+                    }
+                    return;
+                }
+                if (hideActBanners && "sf_detail_act_pushes_layout".equals(layout)) {
+                    plan.hideGuarded(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_ACT_BANNERS);
                     return;
                 }
                 if ((hideRewardCard || hideTicketCard) && "sf_noveldetail_base_menu_layout".equals(layout)) {
                     handleDetailRewardTicketBlock(view, hideRewardCard, hideTicketCard, plan);
                     return;
+                }
+                int vid = view.getId();
+                if (vid != View.NO_ID) {
+                    if (hideTicketTip && vid == idGuildYuepiao) {
+                        plan.hideGuarded(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_TICKET_TIP);
+                        return;
+                    }
+                    if (hideActBanners && (vid == idWelfareProgress || vid == idMemberFree || vid == idActPushes)) {
+                        plan.hideGuarded(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_ACT_BANNERS);
+                        return;
+                    }
+                    if (hideHonorMarquee && vid == idMarqueeBox) {
+                        plan.hideGuarded(view, Mode.GONE, PurifySpec.KEY_DETAIL_HONOR_MARQUEE);
+                        return;
+                    }
+                    if (hideTags && (vid == idSysTags || vid == idTagsLayout || vid == idBookdetailTag)) {
+                        plan.hideGuarded(view, Mode.GONE, PurifySpec.KEY_DETAIL_TAGS);
+                        return;
+                    }
+                    if (hideTicker && vid == idDanmaku) {
+                        if (HostIds.find(recyclerItemOrSelf(view), ctx, "lltMenutTab") != null) {
+                            plan.hideGuarded(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_DETAIL_SUPPORTER_TICKER);
+                        } else {
+                            plan.hideGuarded(recyclerItemOrSelf(view), Mode.COLLAPSE_HEIGHT,
+                                    PurifySpec.KEY_DETAIL_SUPPORTER_TICKER);
+                        }
+                        return;
+                    }
                 }
                 if ((hideRewardCard || hideTicketCard) && view instanceof TextView) {
                     CharSequence cs = ((TextView) view).getText();
@@ -1377,9 +2298,9 @@ public final class ViewSweeper {
                                 handleDetailRewardTicketBlock(row, hideRewardCard, hideTicketCard, plan);
                             } else if (card != null) {
                                 if ("去打赏".equals(text) && hideRewardCard) {
-                                    plan.hide(card, Mode.GONE);
+                                    plan.hideGuarded(card, Mode.GONE, PurifySpec.KEY_DETAIL_REWARD_CARD);
                                 } else if ("去投票".equals(text) && hideTicketCard) {
-                                    plan.hide(card, Mode.GONE);
+                                    plan.hideGuarded(card, Mode.GONE, PurifySpec.KEY_DETAIL_TICKET_CARD);
                                 }
                             }
                         }
@@ -1391,19 +2312,20 @@ public final class ViewSweeper {
 
     private void handleDetailRewardTicketBlock(View root, boolean hideReward, boolean hideTicket, Plan plan) {
         if (hideReward && hideTicket) {
-            plan.hide(root, Mode.COLLAPSE_HEIGHT);
+            plan.hide(root, Mode.COLLAPSE_HEIGHT,
+                    PurifySpec.KEY_DETAIL_REWARD_CARD, PurifySpec.KEY_DETAIL_TICKET_CARD, true);
             return;
         }
         if (hideReward) {
             View card = findCardByText(root, "去打赏");
             if (card != null) {
-                plan.hide(card, Mode.GONE);
+                plan.hideGuarded(card, Mode.GONE, PurifySpec.KEY_DETAIL_REWARD_CARD);
             }
         }
         if (hideTicket) {
             View card = findCardByText(root, "去投票");
             if (card != null) {
-                plan.hide(card, Mode.GONE);
+                plan.hideGuarded(card, Mode.GONE, PurifySpec.KEY_DETAIL_TICKET_CARD);
             }
         }
     }
@@ -1448,8 +2370,8 @@ public final class ViewSweeper {
 
     private void planReaderActivity(Activity ctx, final View decor, PurifyConfig cfg, final Plan plan) {
         if (cfg.isEffective(PurifySpec.KEY_READER_SHARE_GUIDE)) {
-            hideIds(ctx, decor, plan, Mode.GONE,
-                    "reader_mark_layout", "rltShareGuide", "rltLongClickGuide", "rltDaShangGuide");
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_READER_SHARE_GUIDE, true,
+                    IDS_READER_SHARE_GUIDE);
             final int idMaskFrame = HostIds.id(ctx, "reader_mask_frame");
             final int idReaderContainer = HostIds.id(ctx, "reader_container");
             final int idLayoutFrame = HostIds.id(ctx, "reader_layout_frame");
@@ -1459,53 +2381,46 @@ public final class ViewSweeper {
                 @Override
                 public void visit(View view) {
                     if ("blb_reader_fragment_menu_click_tips".equals(LayoutTracker.layoutOf(view))) {
-                        plan.hide(view, Mode.GONE);
+                        plan.hideGuarded(view, Mode.GONE, PurifySpec.KEY_READER_SHARE_GUIDE);
                         return;
                     }
                     if (PopupBlocker.isReaderGuideView(view)) {
                         View container = findReaderGuideOverlayContainer(
                                 view, decor, idMaskFrame, idReaderContainer,
                                 idLayoutFrame, idSinglePager, idReaderRv);
-                        plan.hide(container != null ? container : view, Mode.GONE);
+                        plan.hideGuarded(container != null ? container : view,
+                                Mode.GONE, PurifySpec.KEY_READER_SHARE_GUIDE);
                     }
                 }
             });
         }
         if (cfg.isEffective(PurifySpec.KEY_READER_FLOAT_OP)) {
-            hideIds(ctx, decor, plan, Mode.GONE, "layoutFunction", "imgFunction", "imgBadge");
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_READER_FLOAT_OP, true,
+                    IDS_READER_FLOAT_OP);
         }
         if (cfg.isEffective(PurifySpec.KEY_READER_CARD_REWARD)) {
-            hideIds(ctx, decor, plan, Mode.GONE,
-                    "card_reward_btn", "card_reward_gif", "card_reward_layout");
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_READER_CARD_REWARD, true,
+                    IDS_READER_CARD_REWARD);
         }
         if (cfg.isEffective(PurifySpec.KEY_READER_END_ACT)) {
-            hideIds(ctx, decor, plan, Mode.GONE,
-                    "act_push_layout", "webFlower", "cutFightFrameLayout");
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_READER_END_ACT, true,
+                    IDS_READER_END_ACT);
         }
         if (cfg.isEffective(PurifySpec.KEY_READER_END_GOODS)) {
-            hideIds(ctx, decor, plan, Mode.GONE,
-                    "hotGoodsListView", "hotGoodsListView2",
-                    "hotGoodBanner", "hotGoodBanner2",
-                    "iv_bottom_author_entry", "iv_bottom_author_entry1");
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_READER_END_GOODS, true,
+                    IDS_READER_END_GOODS);
         }
         if (cfg.isEffective(PurifySpec.KEY_READER_END_RECS)) {
-            hideIds(ctx, decor, plan, Mode.GONE,
-                    "guess_you_like", "guess_you_like2",
-                    "fresh_new_list", "fresh_new_list2",
-                    "baseListView", "baseListView2",
-                    "bookListItem", "bookListItem2");
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_READER_END_RECS, true,
+                    IDS_READER_END_RECS);
         }
         if (cfg.isEffective(PurifySpec.KEY_READER_END_SOCIAL)) {
-            hideIds(ctx, decor, plan, Mode.GONE,
-                    "reader_share_tips", "reader_share_tips2",
-                    "last_page_tips_image2", "last_page_tips_image2_2",
-                    "social_recycler", "social_recycler_2");
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_READER_END_SOCIAL, true,
+                    IDS_READER_END_SOCIAL);
         }
         if (cfg.isEffective(PurifySpec.KEY_READER_END_ACTIONS)) {
-            hideIds(ctx, decor, plan, Mode.GONE,
-                    "ticket_btn", "ticket_btn2",
-                    "pay_btn", "pay_btn2",
-                    "cmt_btn", "cmt_btn2");
+            hideIds(ctx, decor, plan, Mode.GONE, PurifySpec.KEY_READER_END_ACTIONS, true,
+                    IDS_READER_END_ACTIONS);
         }
     }
 
@@ -1562,16 +2477,16 @@ public final class ViewSweeper {
         final boolean hideBanners = cfg.isEffective(PurifySpec.KEY_SEARCH_BANNERS_RECS);
 
         if (hideHotKeys) {
-            plan.hide(HostIds.find(decor, ctx, "search_hot_layout_section"), Mode.COLLAPSE_HEIGHT);
+            plan.hideGuarded(HostIds.find(decor, ctx, "search_hot_layout_section"),
+                    Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_HOT_KEYS);
         }
         if (hideHotRanks) {
-            hideIds(ctx, decor, plan, Mode.COLLAPSE_HEIGHT,
-                    "hot_novel_layout", "hot_comic_layout", "hot_album_layout", "hot_chat_novel_layout");
+            hideIds(ctx, decor, plan, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_HOT_RANKS, true,
+                    IDS_SEARCH_HOT_RANKS);
         }
         if (hideBanners) {
-            hideIds(ctx, decor, plan, Mode.COLLAPSE_HEIGHT,
-                    "adView", "search_book_list_hot_layout_section",
-                    "flowLayoutRecommendBookList", "flowLayoutHotBookList");
+            hideIds(ctx, decor, plan, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_BANNERS_RECS, true,
+                    IDS_SEARCH_BANNERS_RECS);
         }
 
         walkTree(decor, new NodeVisitor() {
@@ -1585,23 +2500,24 @@ public final class ViewSweeper {
                     return;
                 }
                 if (hideHotKeys && "search_hot_key_header".equals(layout)) {
-                    plan.hide(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_HOT_KEYS);
+                    plan.hideGuarded(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_HOT_KEYS);
                 } else if (hideHotRanks && "search_hot_word_header".equals(layout)) {
-                    plan.hide(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_HOT_RANKS);
+                    plan.hideGuarded(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_HOT_RANKS);
                 } else if (hideBanners && ("item_search_book_list_banner".equals(layout)
                         || "item_search_book_list_recommend".equals(layout)
                         || "item_search_book_list_hot".equals(layout)
                         || "item_search_guess_like_layout".equals(layout))) {
-                    plan.hide(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_BANNERS_RECS);
+                    plan.hideGuarded(view, Mode.COLLAPSE_HEIGHT, PurifySpec.KEY_SEARCH_BANNERS_RECS);
                 }
             }
         });
     }
 
-    private void applyPlan(Activity activity, Plan plan, PurifyConfig cfg) {
+    private boolean applyPlan(Activity activity, Plan plan, PurifyConfig cfg) {
         Set<View> previous = touchedByActivity.get(activity);
         IdentityHashMap<View, HideEntry> prevHides = activeHides.get(activity);
         Set<View> nextTouched = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+        boolean changedAttached = false;
 
         // 0. Reconcile views collapsed at inflation time before any sweep saw them:
         // restore immediately if their rule or master switch was turned OFF.
@@ -1620,12 +2536,30 @@ public final class ViewSweeper {
                     inflatedHidden.remove(v);
                     continue;
                 }
-                if (!cfg.isMasterEnabled()
-                        || (he.ruleKey != null && !cfg.isEffective(he.ruleKey))) {
+                if (!he.isEffective(cfg)) {
                     inflatedHidden.remove(v);
                     restore(v);
                 }
             }
+        }
+
+        // 0b. Prune any previously guarded view whose owning rule(s) or master switch turned OFF.
+        if (!guardedViews.isEmpty()) {
+            List<View> guardedSnapshot = new ArrayList<View>(guardedViews.keySet());
+            for (int i = 0; i < guardedSnapshot.size(); i++) {
+                View v = guardedSnapshot.get(i);
+                if (v == null) {
+                    continue;
+                }
+                HideEntry he = guardedViews.get(v);
+                if (he == null || !he.isEffective(cfg)) {
+                    guardedViews.remove(v);
+                    if (!plan.hides.containsKey(v) && (previous == null || !previous.contains(v))) {
+                        restore(v);
+                    }
+                }
+            }
+            hasGuardedViews = !guardedViews.isEmpty();
         }
 
         // 1. Apply hides
@@ -1641,7 +2575,13 @@ public final class ViewSweeper {
             if (he.ruleKey != null) {
                 hiddenRuleKeys.put(v, he.ruleKey);
             }
-            enforceSingleHide(v, he.mode);
+            if (he.guard && he.isEffective(cfg)) {
+                guardedViews.put(v, he);
+                hasGuardedViews = true;
+            }
+            if (enforceSingleHide(v, he.mode) && v.isAttachedToWindow()) {
+                changedAttached = true;
+            }
         }
 
         // 2. Apply branded header spacers (e.g. Library header backdrop when carousel hidden)
@@ -1723,6 +2663,9 @@ public final class ViewSweeper {
             if (lp != null && lp.height != targetHeight) {
                 lp.height = targetHeight;
                 v.setLayoutParams(lp);
+                if (v.isAttachedToWindow()) {
+                    changedAttached = true;
+                }
             }
         }
 
@@ -1739,6 +2682,9 @@ public final class ViewSweeper {
             if (mlp.bottomMargin != targetMargin) {
                 mlp.bottomMargin = targetMargin;
                 v.setLayoutParams(mlp);
+                if (v.isAttachedToWindow()) {
+                    changedAttached = true;
+                }
             }
         }
 
@@ -1760,22 +2706,35 @@ public final class ViewSweeper {
                 if (!stillHidden && !stillSpacer && !stillHeight && !stillMargin
                         && !stillElevation && !stillForeground && !stillBackground) {
                     if (!v.isAttachedToWindow() && cfg.isMasterEnabled()) {
-                        String rk = hiddenRuleKeys.get(v);
-                        if (rk != null && cfg.isEffective(rk)) {
+                        HideEntry prevHe = prevHides != null ? prevHides.get(v) : null;
+                        if (prevHe != null && prevHe.isEffective(cfg)) {
                             nextTouched.add(v);
-                            HideEntry prevHe = prevHides != null ? prevHides.get(v) : null;
-                            if (prevHe != null) {
-                                plan.hides.put(v, prevHe);
-                            }
+                            plan.hides.put(v, prevHe);
                             continue;
+                        } else if (prevHe == null) {
+                            String rk = hiddenRuleKeys.get(v);
+                            if (rk != null && cfg.isEffective(rk)) {
+                                nextTouched.add(v);
+                                continue;
+                            }
                         }
                     }
                     restore(v);
                 } else {
+                    if (!stillHidden) {
+                        guardedViews.remove(v);
+                        hasGuardedViews = !guardedViews.isEmpty();
+                    }
                     SavedState st = savedStates.get(v);
                     if (st != null) {
                         if (!stillHidden && !stillSpacer && st.visSaved) {
-                            v.setVisibility(st.visibility);
+                            boolean prevInternal = internalMutation;
+                            internalMutation = true;
+                            try {
+                                v.setVisibility(st.visibility);
+                            } finally {
+                                internalMutation = prevInternal;
+                            }
                         }
                         if (!stillHidden && !stillSpacer && !stillHeight
                                 && st.heightSaved && v.getLayoutParams() != null) {
@@ -1825,6 +2784,7 @@ public final class ViewSweeper {
         activeHeaderElevations.put(activity, plan.headerElevations);
         activeHeaderForegrounds.put(activity, plan.headerForegrounds);
         activeHeaderBackgrounds.put(activity, plan.headerBackgrounds);
+        return changedAttached;
     }
 
     private void saveIfNeeded(View v, boolean needVis, boolean needHeight,
@@ -1901,6 +2861,9 @@ public final class ViewSweeper {
 
     private void restore(View v) {
         hiddenRuleKeys.remove(v);
+        inflatedHidden.remove(v);
+        guardedViews.remove(v);
+        hasGuardedViews = !guardedViews.isEmpty();
         restoreHeaderElevation(v);
         restoreHeaderForeground(v);
         SavedState st = savedStates.remove(v);
@@ -1908,7 +2871,13 @@ public final class ViewSweeper {
             return;
         }
         if (st.visSaved && v.getVisibility() != st.visibility) {
-            v.setVisibility(st.visibility);
+            boolean prevInternal = internalMutation;
+            internalMutation = true;
+            try {
+                v.setVisibility(st.visibility);
+            } finally {
+                internalMutation = prevInternal;
+            }
         }
         if (st.bgSaved) {
             v.setBackground(st.background);
@@ -1954,11 +2923,12 @@ public final class ViewSweeper {
         }
     }
 
-    private static void hideIds(Context ctx, View root, Plan plan, Mode mode, String... names) {
+    private static void hideIds(Context ctx, View root, Plan plan, Mode mode,
+                                String ruleKey, boolean guard, String... names) {
         for (int i = 0; i < names.length; i++) {
             View found = HostIds.find(root, ctx, names[i]);
             if (found != null) {
-                plan.hide(found, mode);
+                plan.hide(found, mode, ruleKey, null, guard);
             }
         }
     }

@@ -281,6 +281,9 @@ public final class PopupBlocker {
                         Activity activity = (Activity) self;
                         ensureReaderGuideIds(activity);
                         maybeFinishBlockedActivity(activity);
+                        if (ViewSweeper.isSupportedActivity(activity.getClass().getName())) {
+                            ViewSweeper.get().onActivityCreated(activity);
+                        }
                         if (isSplashActivity(activity)) {
                             if (PurifyConfig.shared().isEffective(PurifySpec.KEY_POPUP_SPLASH_SKIP)) {
                                 lastSplashSeenUptimeMs = SystemClock.uptimeMillis();
