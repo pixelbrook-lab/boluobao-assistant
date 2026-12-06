@@ -2,28 +2,32 @@ package io.local.blbhook.ui;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.Dialog;
 import android.app.TimePickerDialog;
 import android.content.DialogInterface;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.Outline;
 import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.DisplayCutout;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.CompoundButton;
 import android.widget.FrameLayout;
@@ -50,17 +54,20 @@ import io.local.blbhook.ShelfExportService;
 import io.local.blbhook.export.NovelDetailHooks;
 import io.local.blbhook.purify.PopupBlocker;
 import io.local.blbhook.purify.PurifySpec;
+import io.local.blbhook.purify.ViewSweeper;
 import io.local.blbhook.sfacg.BgScheduleMath;
 
 /**
- * Two-level bottom-sheet settings dialog owned by the host {@link Activity}. All views are built
- * in code using {@link HostTheme} so the sheet follows Boluobao's light/dark palette.
+ * Full-screen two-level settings overlay attached directly to the host {@link Activity} content
+ * container. All views are built in code using {@link HostTheme} so the panel follows Boluobao's
+ * light/dark palette and restores host window bars, focus, and purifier state cleanly on close.
  */
 public final class SettingsSheet {
     public static final String MODULE_VERSION = "0.6.2";
     public static final String HOST_VERSION = "5.2.96";
 
     private static final String TAG = "BLBHook";
+    private static final String TITLE_MAIN = "菠萝包助手  v" + MODULE_VERSION;
     private static final int DISABLED_BUTTON = 0xFFCCCCCC;
     private static final int DISABLED_TEXT = 0xFF666666;
     private static final String PAGE_SIGNIN = "signin";
@@ -72,11 +79,15 @@ public final class SettingsSheet {
 
     private final Activity activity;
     private final HostTheme theme;
-    private final Dialog dialog;
-    private final LinearLayout sheet;
+    private final FrameLayout overlayRoot;
+    private final LinearLayout contentRoot;
+    private final TextView backButton;
+    private final TextView headerTitleView;
+    private final TextView closeButton;
     private final FrameLayout pageContainer;
     private final View mainPage;
     private final Map<String, View> detailPages = new HashMap<String, View>();
+    private final Map<String, String> pageTitles = new HashMap<String, String>();
     private final Map<String, TextView> groupSummaries = new HashMap<String, TextView>();
     private final Map<String, View> groupMainRows = new HashMap<String, View>();
     private final Map<String, Switch> ruleSwitches = new HashMap<String, Switch>();
@@ -113,87 +124,122 @@ public final class SettingsSheet {
     private Bridge bridge;
     private boolean suppressSwitch;
     private boolean localBusy;
+    private boolean attached;
     private boolean dismissing;
+    private boolean cleanedUp;
     private String currentPage;
+    private long lastBackAtMs;
+
+    private boolean windowStateSaved;
+    private int savedStatusBarColor;
+    private int savedNavigationBarColor;
+    private int savedWindowFlags;
+    private int savedSystemUiVisibility;
+    private boolean savedStatusContrastEnforced;
+    private boolean savedNavContrastEnforced;
+    private int savedBarsAppearance;
+    private WeakReference<View> previousFocusRef = new WeakReference<View>(null);
+    private Object predictiveBackCallback;
 
     private SettingsSheet(Activity activity, Bridge bridge) {
         this.activity = activity;
         this.bridge = bridge;
         this.theme = HostTheme.resolve(activity);
 
-        int themeId = theme.night
-                ? android.R.style.Theme_Material_NoActionBar
-                : android.R.style.Theme_Material_Light_NoActionBar;
-        dialog = new Dialog(activity, themeId) {
-            @Override
-            @SuppressWarnings("deprecation")
-            public void onBackPressed() {
-                handleBack();
-            }
-        };
-        PopupBlocker.allowDialog(dialog);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        dialog.setCancelable(true);
-        dialog.setCanceledOnTouchOutside(false);
+        overlayRoot = new FrameLayout(activity);
+        overlayRoot.setBackgroundColor(theme.pageBackground);
+        overlayRoot.setClickable(true);
+        overlayRoot.setFocusable(true);
+        overlayRoot.setFocusableInTouchMode(true);
+        overlayRoot.setElevation(theme.dp(32));
 
-        FrameLayout scrim = new FrameLayout(activity);
-        scrim.setBackgroundColor(0x73000000);
-        scrim.setOnClickListener(new View.OnClickListener() {
+        contentRoot = new LinearLayout(activity);
+        contentRoot.setOrientation(LinearLayout.VERTICAL);
+        overlayRoot.addView(contentRoot, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout topBar = new LinearLayout(activity);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(theme.dp(8), theme.dp(6), theme.dp(8), theme.dp(6));
+        topBar.setMinimumHeight(theme.dp(54));
+
+        backButton = label("←", 20f, theme.textPrimary, true);
+        backButton.setGravity(Gravity.CENTER);
+        backButton.setContentDescription("返回");
+        backButton.setMinimumWidth(theme.dp(44));
+        backButton.setMinimumHeight(theme.dp(44));
+        backButton.setBackground(circleRipple());
+        backButton.setVisibility(View.GONE);
+        backButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showMainPage(true);
+            }
+        });
+        navigationControls.add(backButton);
+        topBar.addView(backButton, new LinearLayout.LayoutParams(theme.dp(44), theme.dp(44)));
+
+        headerTitleView = label(TITLE_MAIN, 18f, theme.textPrimary, true);
+        headerTitleView.setSingleLine(true);
+        headerTitleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleLp.leftMargin = theme.dp(8);
+        titleLp.rightMargin = theme.dp(8);
+        topBar.addView(headerTitleView, titleLp);
+
+        closeButton = label("✕", 18f, theme.textSecondary, false);
+        closeButton.setGravity(Gravity.CENTER);
+        closeButton.setContentDescription("关闭");
+        closeButton.setMinimumWidth(theme.dp(44));
+        closeButton.setMinimumHeight(theme.dp(44));
+        closeButton.setBackground(circleRipple());
+        closeButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 dismissAnimated();
             }
         });
-        scrim.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+        navigationControls.add(closeButton);
+        topBar.addView(closeButton, new LinearLayout.LayoutParams(theme.dp(44), theme.dp(44)));
+
+        contentRoot.addView(topBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View headerDivider = new View(activity);
+        headerDivider.setBackgroundColor(theme.divider);
+        contentRoot.addView(headerDivider, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        pageContainer = new FrameLayout(activity);
+        contentRoot.addView(pageContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        overlayRoot.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
-            @SuppressWarnings("deprecation")
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-                int bottom;
-                if (Build.VERSION.SDK_INT >= 30) {
-                    bottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
-                } else {
-                    bottom = insets.getSystemWindowInsetBottom();
-                }
-                sheet.setPadding(0, 0, 0, bottom);
+                applySystemInsets(insets);
                 return insets;
             }
         });
 
-        sheet = new LinearLayout(activity);
-        sheet.setOrientation(LinearLayout.VERTICAL);
-        sheet.setClickable(true);
-        sheet.setBackground(topRounded(theme.pageBackground, theme.radiusCard));
-        clipTop(sheet, theme.radiusCard);
-        sheet.setElevation(theme.dp(8));
-        sheet.addView(buildHandle());
-
-        pageContainer = new FrameLayout(activity);
-        sheet.addView(pageContainer, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
         mainPage = buildMainPage();
-        detailPages.put(PAGE_SIGNIN, buildSigninPage());
+        registerDetailPage(PAGE_SIGNIN, "自动签到", buildSigninPage());
         List<PurifySpec.Group> groups = PurifySpec.groups();
         for (int i = 0; i < groups.size(); i++) {
             PurifySpec.Group group = groups.get(i);
-            detailPages.put(group.id, buildPurifyPage(group));
+            registerDetailPage(group.id, group.title, buildPurifyPage(group));
         }
-        detailPages.put(PAGE_BACKUP, buildBackupPage());
-        detailPages.put(PAGE_ABOUT, buildAboutPage());
+        registerDetailPage(PAGE_BACKUP, "阅读与备份", buildBackupPage());
+        registerDetailPage(PAGE_ABOUT, "关于", buildAboutPage());
         showMainPage(false);
-
-        FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM);
-        scrim.addView(sheet, sheetLp);
-        dialog.setContentView(scrim);
 
         wireActions();
         ShelfExportService.get().setListener(new ShelfExportService.Listener() {
             @Override
             public void onExportState(boolean busy, String message) {
-                if (!dismissing) {
+                if (!dismissing && isAttachedShowing()) {
                     exportProgressText.setText(message == null || message.length() == 0
                             ? "选择格式后将显示导出进度与结果" : message);
                     exportProgressRow.setVisibility(View.VISIBLE);
@@ -201,22 +247,11 @@ public final class SettingsSheet {
                 }
             }
         });
-        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            @Override
-            public void onDismiss(DialogInterface d) {
-                dismissing = true;
-                clearListeners();
-                ShelfExportService.get().setListener(null);
-                SettingsSheet.this.bridge = null;
-                WeakReference<SettingsSheet> ref = LIVE.get(activity);
-                if (ref != null && ref.get() == SettingsSheet.this) {
-                    LIVE.remove(activity);
-                }
-            }
-        });
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerPredictiveBack();
-        }
+    }
+
+    private void registerDetailPage(String pageId, String title, View pageView) {
+        pageTitles.put(pageId, title);
+        detailPages.put(pageId, pageView);
     }
 
     public static void show(final Activity activity, final Bridge bridge) {
@@ -237,7 +272,7 @@ public final class SettingsSheet {
         }
         try {
             SettingsSheet existing = current(activity);
-            if (existing != null && existing.dialog.isShowing() && !existing.dismissing) {
+            if (existing != null && existing.isAttachedShowing()) {
                 existing.render(bridge);
                 return;
             }
@@ -268,14 +303,48 @@ public final class SettingsSheet {
             return;
         }
         SettingsSheet sheet = current(activity);
-        if (sheet != null && sheet.dialog.isShowing() && !sheet.dismissing) {
+        if (sheet != null && sheet.isAttachedShowing()) {
             sheet.render(bridge);
         }
     }
 
     public static boolean isShowing(Activity activity) {
         SettingsSheet sheet = activity == null ? null : current(activity);
-        return sheet != null && sheet.dialog.isShowing() && !sheet.dismissing;
+        return sheet != null && sheet.isAttachedShowing();
+    }
+
+    public static boolean handleActivityBack(Activity activity) {
+        SettingsSheet sheet = activity == null ? null : current(activity);
+        if (sheet != null && sheet.isAttachedShowing()) {
+            sheet.handleBack();
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean onActivityDispatchKeyEvent(Activity activity, KeyEvent event) {
+        if (activity == null || event == null || event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
+            return false;
+        }
+        SettingsSheet sheet = current(activity);
+        if (sheet == null || !sheet.isAttachedShowing()) {
+            return false;
+        }
+        if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+            sheet.handleBack();
+        }
+        return true;
+    }
+
+    public static void onActivityDestroyed(Activity activity) {
+        if (activity == null) {
+            return;
+        }
+        SettingsSheet sheet = current(activity);
+        LIVE.remove(activity);
+        if (sheet != null) {
+            sheet.dismissImmediate();
+        }
     }
 
     public static void dismiss(final Activity activity) {
@@ -357,34 +426,65 @@ public final class SettingsSheet {
         dismissAnimated();
     }
 
+    private boolean isAttachedShowing() {
+        return attached && !dismissing && !cleanedUp && overlayRoot.isAttachedToWindow();
+    }
+
+    private ViewGroup findHostContainer() {
+        View content = activity.findViewById(android.R.id.content);
+        if (content instanceof ViewGroup) {
+            return (ViewGroup) content;
+        }
+        Window window = activity.getWindow();
+        View decor = window != null ? window.getDecorView() : null;
+        return decor instanceof ViewGroup ? (ViewGroup) decor : null;
+    }
+
     private void present() {
-        configureWindow();
-        sheet.setTranslationY(activity.getResources().getDisplayMetrics().heightPixels);
-        dialog.show();
-        configureWindow();
-        sheet.requestApplyInsets();
-        sheet.post(new Runnable() {
-            @Override
-            public void run() {
-                if (dismissing) {
-                    return;
-                }
-                float distance = sheet.getHeight() > 0 ? sheet.getHeight() : theme.dp(320);
-                sheet.setTranslationY(distance);
-                sheet.animate().cancel();
-                sheet.animate()
-                        .translationY(0f)
-                        .setDuration(220L)
-                        .setInterpolator(new android.view.animation.DecelerateInterpolator())
-                        .start();
-            }
-        });
+        ViewGroup host = findHostContainer();
+        if (host == null) {
+            drop(activity);
+            return;
+        }
+        View currentFocus = activity.getCurrentFocus();
+        if (currentFocus != null && currentFocus != overlayRoot) {
+            previousFocusRef = new WeakReference<View>(currentFocus);
+        }
+        saveAndApplyWindowStyle();
+        attached = true;
+        host.addView(overlayRoot, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        overlayRoot.bringToFront();
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerPredictiveBack();
+        }
+        WindowInsets rootInsets = overlayRoot.getRootWindowInsets();
+        if (rootInsets != null) {
+            applySystemInsets(rootInsets);
+        }
+        overlayRoot.requestApplyInsets();
+        overlayRoot.requestFocus();
+
+        overlayRoot.setAlpha(0f);
+        overlayRoot.setTranslationY(theme.dp(20));
+        overlayRoot.animate().cancel();
+        overlayRoot.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(180L)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                .start();
     }
 
     private void handleBack() {
-        if (dismissing) {
+        if (!isAttachedShowing()) {
             return;
         }
+        long now = SystemClock.uptimeMillis();
+        if (now - lastBackAtMs < 80L) {
+            return;
+        }
+        lastBackAtMs = now;
         if (currentPage != null) {
             showMainPage(true);
         } else {
@@ -398,8 +498,8 @@ public final class SettingsSheet {
             return;
         }
         currentPage = pageId;
-        setSheetHeight((int) (activity.getResources().getDisplayMetrics().heightPixels * 0.88f));
-        swapPage(page, animate);
+        updateTopBarForPage(pageId);
+        swapPage(page, animate, true);
         Bridge current = bridge;
         if (current != null) {
             render(current);
@@ -408,36 +508,38 @@ public final class SettingsSheet {
 
     private void showMainPage(boolean animate) {
         currentPage = null;
-        setSheetHeight(ViewGroup.LayoutParams.WRAP_CONTENT);
-        swapPage(mainPage, animate);
+        updateTopBarForPage(null);
+        swapPage(mainPage, animate, false);
         Bridge current = bridge;
         if (current != null) {
             render(current);
         }
     }
 
-    private void setSheetHeight(int height) {
-        ViewGroup.LayoutParams sheetLp = sheet.getLayoutParams();
-        if (sheetLp != null) {
-            sheetLp.height = height;
-            sheet.setLayoutParams(sheetLp);
-        }
-        LinearLayout.LayoutParams contentLp = (LinearLayout.LayoutParams) pageContainer.getLayoutParams();
-        contentLp.height = height == ViewGroup.LayoutParams.WRAP_CONTENT
-                ? ViewGroup.LayoutParams.WRAP_CONTENT : 0;
-        contentLp.weight = height == ViewGroup.LayoutParams.WRAP_CONTENT ? 0f : 1f;
-        pageContainer.setLayoutParams(contentLp);
+    private void updateTopBarForPage(String pageId) {
+        boolean isDetail = pageId != null;
+        backButton.setVisibility(isDetail ? View.VISIBLE : View.GONE);
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) headerTitleView.getLayoutParams();
+        lp.leftMargin = isDetail ? theme.dp(4) : theme.dp(10);
+        headerTitleView.setLayoutParams(lp);
+        String pageTitle = isDetail ? pageTitles.get(pageId) : null;
+        headerTitleView.setText(pageTitle != null ? pageTitle : TITLE_MAIN);
     }
 
-    private void swapPage(View page, boolean animate) {
+    private void swapPage(View page, boolean animate, boolean forward) {
+        for (int i = 0; i < pageContainer.getChildCount(); i++) {
+            pageContainer.getChildAt(i).animate().cancel();
+        }
         pageContainer.removeAllViews();
         pageContainer.addView(page, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (animate) {
             page.setAlpha(0f);
-            page.setTranslationX(theme.dp(10));
+            page.setTranslationX(forward ? theme.dp(14) : -theme.dp(12));
             page.animate().cancel();
-            page.animate().alpha(1f).translationX(0f).setDuration(130L).start();
+            page.animate().alpha(1f).translationX(0f).setDuration(150L)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                    .start();
         } else {
             page.setAlpha(1f);
             page.setTranslationX(0f);
@@ -445,200 +547,267 @@ public final class SettingsSheet {
     }
 
     private void dismissAnimated() {
-        if (dismissing) {
+        if (dismissing || cleanedUp) {
             return;
         }
         dismissing = true;
         clearListeners();
-        float distance = sheet.getHeight() > 0 ? sheet.getHeight() : theme.dp(320);
-        sheet.animate().cancel();
-        sheet.animate()
-                .translationY(distance)
-                .setDuration(180L)
+        overlayRoot.animate().cancel();
+        overlayRoot.animate()
+                .alpha(0f)
+                .translationY(theme.dp(18))
+                .setDuration(150L)
                 .setInterpolator(new android.view.animation.AccelerateInterpolator())
                 .withEndAction(new Runnable() {
                     @Override
                     public void run() {
-                        closeDialog();
+                        detachOverlay();
                     }
                 })
                 .start();
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
             @Override
             public void run() {
-                closeDialog();
+                detachOverlay();
             }
-        }, 280L);
+        }, 230L);
     }
 
     private void dismissImmediate() {
         dismissing = true;
         clearListeners();
         try {
-            sheet.animate().cancel();
+            overlayRoot.animate().cancel();
         } catch (RuntimeException ignored) {
         }
-        closeDialog();
+        detachOverlay();
     }
 
-    private void closeDialog() {
-        try {
-            if (dialog.isShowing()) {
-                dialog.dismiss();
-            }
-        } catch (RuntimeException ignored) {
+    private void detachOverlay() {
+        if (cleanedUp) {
+            return;
         }
+        cleanedUp = true;
+        attached = false;
+        unregisterPredictiveBack();
+        clearListeners();
+        ShelfExportService.get().setListener(null);
+        bridge = null;
+
+        WeakReference<SettingsSheet> ref = LIVE.get(activity);
+        if (ref != null && ref.get() == this) {
+            LIVE.remove(activity);
+        }
+
+        overlayRoot.setOnApplyWindowInsetsListener(null);
+        overlayRoot.clearFocus();
+        ViewParent parent = overlayRoot.getParent();
+        if (parent instanceof ViewGroup) {
+            ((ViewGroup) parent).removeView(overlayRoot);
+        }
+
+        restoreWindowStyle();
+        View prevFocus = previousFocusRef.get();
+        previousFocusRef.clear();
+        if (prevFocus != null && prevFocus.isAttachedToWindow() && prevFocus.isFocusable()) {
+            prevFocus.requestFocus();
+        }
+        ViewSweeper.get().reapplyActive();
     }
 
     @SuppressWarnings("deprecation")
-    private void configureWindow() {
-        Window window = dialog.getWindow();
+    private void applySystemInsets(WindowInsets insets) {
+        if (insets == null) {
+            return;
+        }
+        int left;
+        int top;
+        int right;
+        int bottom;
+        if (Build.VERSION.SDK_INT >= 30) {
+            Insets sys = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            left = sys.left;
+            top = sys.top;
+            right = sys.right;
+            bottom = sys.bottom;
+        } else {
+            left = insets.getSystemWindowInsetLeft();
+            top = insets.getSystemWindowInsetTop();
+            right = insets.getSystemWindowInsetRight();
+            bottom = insets.getSystemWindowInsetBottom();
+            if (Build.VERSION.SDK_INT >= 28) {
+                DisplayCutout cutout = insets.getDisplayCutout();
+                if (cutout != null) {
+                    left = Math.max(left, cutout.getSafeInsetLeft());
+                    top = Math.max(top, cutout.getSafeInsetTop());
+                    right = Math.max(right, cutout.getSafeInsetRight());
+                }
+            }
+        }
+        contentRoot.setPadding(left, top, right, bottom);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void saveAndApplyWindowStyle() {
+        Window window = activity.getWindow();
         if (window == null) {
             return;
         }
-        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        window.setGravity(Gravity.BOTTOM);
-        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        window.setStatusBarColor(Color.TRANSPARENT);
-        window.setNavigationBarColor(Color.TRANSPARENT);
-        window.setDimAmount(0f);
+        View decor = window.getDecorView();
         WindowManager.LayoutParams attrs = window.getAttributes();
-        attrs.width = ViewGroup.LayoutParams.MATCH_PARENT;
-        attrs.height = ViewGroup.LayoutParams.MATCH_PARENT;
-        attrs.gravity = Gravity.BOTTOM;
-        attrs.windowAnimations = 0;
-        attrs.dimAmount = 0f;
-        if (Build.VERSION.SDK_INT >= 28) {
-            attrs.layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        }
-        window.setAttributes(attrs);
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false);
-        } else {
-            View decor = window.getDecorView();
-            decor.setSystemUiVisibility(decor.getSystemUiVisibility()
-                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-        }
+        savedStatusBarColor = window.getStatusBarColor();
+        savedNavigationBarColor = window.getNavigationBarColor();
+        savedWindowFlags = attrs != null ? attrs.flags : 0;
+        savedSystemUiVisibility = decor != null ? decor.getSystemUiVisibility() : 0;
         if (Build.VERSION.SDK_INT >= 29) {
-            clearBarContrast(window);
+            savedStatusContrastEnforced = window.isStatusBarContrastEnforced();
+            savedNavContrastEnforced = window.isNavigationBarContrastEnforced();
         }
-        applyLightBars(window);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                savedBarsAppearance = controller.getSystemBarsAppearance();
+            }
+        }
+        windowStateSaved = true;
+
+        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.setStatusBarColor(theme.pageBackground);
+        window.setNavigationBarColor(theme.pageBackground);
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+        }
+        applyBarIconContrast(window, decor, !theme.night);
     }
 
     @SuppressWarnings("deprecation")
-    private void clearBarContrast(Window window) {
-        window.setNavigationBarContrastEnforced(false);
-        window.setStatusBarContrastEnforced(false);
-    }
-
-    @SuppressWarnings("deprecation")
-    private void applyLightBars(Window window) {
-        if (theme.night) {
+    private void restoreWindowStyle() {
+        if (!windowStateSaved || activity.isDestroyed()) {
+            return;
+        }
+        windowStateSaved = false;
+        Window window = activity.getWindow();
+        if (window == null) {
             return;
         }
         View decor = window.getDecorView();
-        decor.setSystemUiVisibility(decor.getSystemUiVisibility()
-                | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        int managedFlags = WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+                | WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS;
+        window.setFlags(savedWindowFlags & managedFlags, managedFlags);
+        window.setStatusBarColor(savedStatusBarColor);
+        window.setNavigationBarColor(savedNavigationBarColor);
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.setStatusBarContrastEnforced(savedStatusContrastEnforced);
+            window.setNavigationBarContrastEnforced(savedNavContrastEnforced);
+        }
+        if (decor != null) {
+            decor.setSystemUiVisibility(savedSystemUiVisibility);
+        }
         if (Build.VERSION.SDK_INT >= 30) {
-            applyLightBars30(window);
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int bits = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(savedBarsAppearance & bits, bits);
+            }
         }
     }
 
-    private void applyLightBars30(Window window) {
-        android.view.WindowInsetsController controller = window.getInsetsController();
-        if (controller == null) {
-            return;
+    @SuppressWarnings("deprecation")
+    private static void applyBarIconContrast(Window window, View decor, boolean lightIconsOnLightBg) {
+        if (decor != null) {
+            int flags = decor.getSystemUiVisibility();
+            int lightBits = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            if (lightIconsOnLightBg) {
+                flags |= lightBits;
+            } else {
+                flags &= ~lightBits;
+            }
+            decor.setSystemUiVisibility(flags);
         }
-        int bits = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-        controller.setSystemBarsAppearance(bits, bits);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int bits = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(lightIconsOnLightBg ? bits : 0, bits);
+            }
+        }
     }
 
     private void registerPredictiveBack() {
-        dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,
-                new android.window.OnBackInvokedCallback() {
-                    @Override
-                    public void onBackInvoked() {
-                        handleBack();
-                    }
-                });
+        if (Build.VERSION.SDK_INT < 33 || predictiveBackCallback != null) {
+            return;
+        }
+        try {
+            android.window.OnBackInvokedCallback cb = new android.window.OnBackInvokedCallback() {
+                @Override
+                public void onBackInvoked() {
+                    handleBack();
+                }
+            };
+            predictiveBackCallback = cb;
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, cb);
+        } catch (Throwable error) {
+            Log.w(TAG, "Failed to register predictive back callback: " + error.getClass().getSimpleName());
+        }
     }
 
-    private View buildHandle() {
-        LinearLayout wrap = new LinearLayout(activity);
-        wrap.setGravity(Gravity.CENTER_HORIZONTAL);
-        wrap.setPadding(0, theme.dp(7), 0, theme.dp(1));
-        View pill = new View(activity);
-        pill.setBackground(rounded(theme.night ? 0xFF4D4D4D : 0xFFD4D4D4, theme.dp(2)));
-        wrap.addView(pill, new LinearLayout.LayoutParams(theme.dp(36), theme.dp(4)));
-        return wrap;
+    private void unregisterPredictiveBack() {
+        if (Build.VERSION.SDK_INT < 33 || predictiveBackCallback == null) {
+            return;
+        }
+        try {
+            activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                    (android.window.OnBackInvokedCallback) predictiveBackCallback);
+        } catch (Throwable ignored) {
+        }
+        predictiveBackCallback = null;
     }
 
     private View buildMainPage() {
+        ScrollView scroll = new ScrollView(activity);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+
         LinearLayout page = new LinearLayout(activity);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(0, 0, 0, theme.dp(10));
-        page.addView(buildMainHeader());
+        page.setPadding(0, theme.dp(10), 0, theme.dp(20));
 
         LinearLayout card = card();
-        LinearLayout.LayoutParams cardLp = inset(ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardLp.topMargin = theme.dp(3);
-        page.addView(card, cardLp);
+        page.addView(card, inset(ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        signinSummary = addMainRow(card, "自动签到", "", PAGE_SIGNIN, "自动签到");
+        signinSummary = addMainRow(card, "自动签到", "", PAGE_SIGNIN);
         List<PurifySpec.Group> groups = PurifySpec.groups();
         for (int i = 0; i < groups.size(); i++) {
             PurifySpec.Group group = groups.get(i);
             card.addView(hairline());
-            TextView summary = addMainRow(card, group.title, "", group.id, group.title);
+            TextView summary = addMainRow(card, group.title, "", group.id);
             groupSummaries.put(group.id, summary);
         }
         card.addView(hairline());
-        addMainRow(card, "阅读与备份", "书架清单 / 小说 TXT·EPUB 导出", PAGE_BACKUP, "阅读与备份");
+        addMainRow(card, "阅读与备份", "书架清单 / 小说 TXT·EPUB 导出", PAGE_BACKUP);
         card.addView(hairline());
         aboutSummary = addMainRow(card, "关于", PanelText.aboutSummary(MODULE_VERSION, HOST_VERSION),
-                PAGE_ABOUT, "关于");
-        return page;
+                PAGE_ABOUT);
+
+        scroll.addView(page, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return scroll;
     }
 
-    private View buildMainHeader() {
-        LinearLayout header = new LinearLayout(activity);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(theme.dp(16), theme.dp(2), theme.dp(8), theme.dp(2));
-        header.setMinimumHeight(theme.dp(48));
-        TextView title = label("菠萝包助手  v" + MODULE_VERSION, 17f, theme.textPrimary, true);
-        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView close = label("✕", 18f, theme.textSecondary, false);
-        close.setGravity(Gravity.CENTER);
-        close.setContentDescription("关闭");
-        close.setMinimumWidth(theme.dp(40));
-        close.setMinimumHeight(theme.dp(40));
-        close.setBackground(circleRipple());
-        close.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                dismissAnimated();
-            }
-        });
-        navigationControls.add(close);
-        header.addView(close);
-        return header;
-    }
-
-    private TextView addMainRow(LinearLayout parent, String title, String summary,
-                                final String pageId, final String pageTitle) {
+    private TextView addMainRow(LinearLayout parent, String title, String summary, final String pageId) {
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(theme.dp(58));
+        row.setMinimumHeight(theme.dp(56));
         row.setPadding(theme.dp(16), theme.dp(7), theme.dp(14), theme.dp(7));
         row.setClickable(true);
         row.setForeground(ripple(0x22FF403A, 0f));
@@ -677,47 +846,14 @@ public final class SettingsSheet {
     }
 
     private View buildDetailPage(String title, LinearLayout body) {
-        LinearLayout page = new LinearLayout(activity);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.addView(buildDetailHeader(title));
         ScrollView scroll = new ScrollView(activity);
         scroll.setFillViewport(false);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        body.setPadding(0, theme.dp(2), 0, theme.dp(18));
+        body.setPadding(0, theme.dp(6), 0, theme.dp(24));
         scroll.addView(body, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        page.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        return page;
-    }
-
-    private View buildDetailHeader(String title) {
-        LinearLayout header = new LinearLayout(activity);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(theme.dp(6), theme.dp(2), theme.dp(16), theme.dp(4));
-        header.setMinimumHeight(theme.dp(50));
-        TextView back = label("‹", 30f, theme.textPrimary, false);
-        back.setGravity(Gravity.CENTER);
-        back.setContentDescription("返回");
-        back.setMinimumWidth(theme.dp(46));
-        back.setMinimumHeight(theme.dp(44));
-        back.setBackground(circleRipple());
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showMainPage(true);
-            }
-        });
-        navigationControls.add(back);
-        header.addView(back);
-        TextView titleView = label(title, 18f, theme.textPrimary, true);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        titleLp.leftMargin = theme.dp(6);
-        header.addView(titleView, titleLp);
-        return header;
+        return scroll;
     }
 
     private LinearLayout detailBody() {
@@ -1536,7 +1672,7 @@ public final class SettingsSheet {
             public void run() {
                 localBusy = false;
                 Bridge current = bridge;
-                if (!dismissing && current != null && dialog.isShowing()) {
+                if (!dismissing && current != null && isAttachedShowing()) {
                     render(current);
                 }
             }
@@ -1878,30 +2014,12 @@ public final class SettingsSheet {
         return drawable;
     }
 
-    private static GradientDrawable topRounded(int color, float radius) {
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(color);
-        drawable.setCornerRadii(new float[] {radius, radius, radius, radius, 0f, 0f, 0f, 0f});
-        return drawable;
-    }
-
     private static void clipRound(View view, final float radius) {
         view.setClipToOutline(true);
         view.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View outlined, Outline outline) {
                 outline.setRoundRect(0, 0, outlined.getWidth(), outlined.getHeight(), radius);
-            }
-        });
-    }
-
-    private static void clipTop(View view, final float radius) {
-        view.setClipToOutline(true);
-        view.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View outlined, Outline outline) {
-                int r = Math.round(radius);
-                outline.setRoundRect(0, 0, outlined.getWidth(), outlined.getHeight() + r, r);
             }
         });
     }

@@ -280,6 +280,38 @@ public final class HookEntry extends XposedModule {
                 }
                 return result;
             });
+            Method dispatchKey = Activity.class.getDeclaredMethod(
+                    "dispatchKeyEvent", android.view.KeyEvent.class);
+            hook(dispatchKey).setId("blbhook-settings-dispatch-key").intercept(chain -> {
+                Object self = chain.getThisObject();
+                Object evObj = chain.getArg(0);
+                if (self instanceof Activity && evObj instanceof android.view.KeyEvent) {
+                    if (SettingsSheet.onActivityDispatchKeyEvent(
+                            (Activity) self, (android.view.KeyEvent) evObj)) {
+                        return Boolean.TRUE;
+                    }
+                }
+                return chain.proceed();
+            });
+            Method onBack = Activity.class.getDeclaredMethod("onBackPressed");
+            hook(onBack).setId("blbhook-settings-on-back").intercept(chain -> {
+                Object self = chain.getThisObject();
+                if (self instanceof Activity && SettingsSheet.handleActivityBack((Activity) self)) {
+                    return null;
+                }
+                return chain.proceed();
+            });
+            Method onDestroy = Activity.class.getDeclaredMethod("onDestroy");
+            hook(onDestroy).setId("blbhook-settings-on-destroy").intercept(chain -> {
+                try {
+                    Object self = chain.getThisObject();
+                    if (self instanceof Activity) {
+                        SettingsSheet.onActivityDestroyed((Activity) self);
+                    }
+                } catch (Throwable ignored) {
+                }
+                return chain.proceed();
+            });
         } catch (Throwable error) {
             activityHooked.set(false);
             safeError("Failed to hook Activity lifecycle", error);
