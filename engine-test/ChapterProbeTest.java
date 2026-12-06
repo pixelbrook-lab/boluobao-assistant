@@ -106,7 +106,38 @@ public final class ChapterProbeTest {
         String direct = String.join("\n", ChapterProbe.shelfSchemaLines("{\"data\":[{\"record\":\"r\"}]}"));
         assertContains(direct, "data.count=1");
         assertContains(direct, "data.first key=record type=String stringLength=1 raw=r");
-        System.out.println("PASS ChapterProbeTest: data schema, per-mille ranges, concatenation, font stack, shelf schema, masking");
+
+        String census = ChapterProbe.textCensus("A中" + new String(Character.toChars(0x3400))
+                + new String(Character.toChars(0x20000)) + new String(Character.toChars(0xE000)) + "é");
+        assertContains(census, "length=7");
+        assertContains(census, "total=6 ascii=1 cjkUnified=1 cjkExtA=1 cjkExtBPlus=1 privateUse=1 otherNonAscii=1");
+        assertNotContains(census, "A中");
+        assertEquals("length=0 total=0 ascii=0 cjkUnified=0 cjkExtA=0 cjkExtBPlus=0 privateUse=0 otherNonAscii=0",
+                ChapterProbe.textCensus(null));
+
+        StackTraceElement[] drawStack = new StackTraceElement[] {
+                new StackTraceElement("org.matrix.vector.impl.hooks.VectorChain", "proceed", null, -1),
+                new StackTraceElement("io.local.blbhook.probe.ChapterProbe", "observe", null, -1),
+                new StackTraceElement("java.lang.reflect.Method", "invoke", null, -1),
+                new StackTraceElement("android.graphics.RecordingCanvas", "drawText", null, -1),
+                new StackTraceElement("android.view.View", "draw", null, -1),
+                new StackTraceElement("com.sf.ui.novel.reader.helper.c", "drawPage", null, -1),
+                new StackTraceElement("com.sf.ui.novel.reader.single.PagerView", "onDraw", null, -1),
+                new StackTraceElement("com.sf.ui.novel.reader.ReaderActivity", "onResume", null, -1)
+        };
+        assertEquals("com.sf.ui.novel.reader.helper.c.drawPage"
+                        + "|com.sf.ui.novel.reader.single.PagerView.onDraw"
+                        + "|com.sf.ui.novel.reader.ReaderActivity.onResume",
+                ChapterProbe.drawStackSummary(drawStack));
+        assertEquals("true", Boolean.toString(ChapterProbe.isRuntimeDrawMethod("drawText")));
+        assertEquals("true", Boolean.toString(ChapterProbe.isRuntimeDrawMethod("drawTextRun")));
+        assertEquals("true", Boolean.toString(ChapterProbe.isRuntimeDrawMethod("drawTextOnPath")));
+        assertEquals("true", Boolean.toString(ChapterProbe.isRuntimeDrawMethod("drawGlyphs")));
+        assertEquals("true", Boolean.toString(ChapterProbe.isRuntimeDrawMethod("drawBitmap")));
+        assertEquals("true", Boolean.toString(ChapterProbe.isRuntimeDrawMethod("drawPicture")));
+        assertEquals("false", Boolean.toString(ChapterProbe.isRuntimeDrawMethod("drawPosText")));
+        assertEquals("false", Boolean.toString(ChapterProbe.isRuntimeDrawMethod("drawRenderNode")));
+        System.out.println("PASS ChapterProbeTest: data schema, ranges, stack, shelf schema, draw census/filter");
     }
 
     private static void assertContains(String actual, String expected) {
