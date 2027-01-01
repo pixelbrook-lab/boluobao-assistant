@@ -2,11 +2,13 @@
 
 菠萝包轻小说的 LSPosed 模块。可以精简界面、定时签到，按更新和阅读进度整理书架，也可以把有权阅读的章节导出为 TXT 或 EPUB。
 
-[下载 v1.1.3](https://github.com/pixelbrook-lab/boluobao-assistant/releases/tag/v1.1.3) · [安装与设置](#运行环境与安装使用) · [历史版本](https://github.com/pixelbrook-lab/boluobao-assistant/releases)
+[下载 v1.1.4](https://github.com/pixelbrook-lab/boluobao-assistant/releases/tag/v1.1.4) · [安装与设置](#运行环境与安装使用) · [历史版本](https://github.com/pixelbrook-lab/boluobao-assistant/releases)
 
 > **公开版的设置面板会显示账号昵称和 UID，水印不可关闭。** 请勿公开宣传、转发安装包或分享设置截图和录屏。不接受水印请勿安装。
 
-## v1.1.3 更新
+## 近期更新
+
+v1.1.4 沿用原有的功能和设置。已安装 v1.1.3 的用户可以直接覆盖安装，重新打开菠萝包即可。
 
 - **自动签到**　修复了错过签到时间后恢复任务被跳过的问题。进入签到页会自动校对月历，还可以查看下次计划、上次后台唤醒时间和备用任务状态。
 - **设置搜索**　可以直接搜「补签卡」「玻璃」「EPUB」等关键词。智能书架和导出队列放在首页，其他设置页第一次打开时再加载。
@@ -17,7 +19,7 @@
 
 适配菠萝包轻小说 **5.2.96（5296、5297）**，包名 `com.sfacg`。需要 Android 8.0 及以上和支持 libxposed API 102 的框架。其他宿主版本的菜单和阅读器可能有差异。
 
-1. 在[最新版本](https://github.com/pixelbrook-lab/boluobao-assistant/releases/latest)下载 `blbhook-v1.1.3.apk`。已安装旧版的用户可以直接覆盖升级。
+1. 在[最新版本](https://github.com/pixelbrook-lab/boluobao-assistant/releases/latest)下载 `blbhook-v1.1.4.apk`。已安装旧版的用户可以直接覆盖升级。
 2. 在 LSPosed 管理器里启用「菠萝包助手」，作用域只选「菠萝包轻小说」。
 3. 完全退出菠萝包，再打开一次，让新版生效并登记定时任务。升级时不用清除应用数据。
 4. 长按书架右上角的 **＋** 打开设置。短按仍是书架菜单，可以从这里进入智能书架。也可以长按书架标题、底栏「我的」或「我的」页的设置入口。
